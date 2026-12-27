@@ -104,10 +104,12 @@ Look for a Tk version, a message that Whisper base loaded on CPU, and `OK` from 
 
 ## Edit your first reel
 
+From the start screen, select **Choose recording** or reopen a project from **Recent edits**. **Ctrl+O** opens a saved plan and **Ctrl+S** saves a copy.
+
 1. **Take** opens your recording. Choose a video with audible speech, ideally a vertical clip of one person. Studio creates its media folders on first launch. You can also put your recording in `raw videos` and leave Take blank to use the newest file.
-2. **Choose a style.** For a first run with no references, leave **Styles** blank and set **Look** to **editorial**, **impact** or **clean**. For Auto Mix, click **References**, copy at least two different videos into that folder, leave **Styles** blank and choose **auto**.
-3. **Build plan** analyzes the clip. Start with a 30-second maximum and **No music** to hear the original voice. Check the suggested cuts and uncertain words. For Auto Mix, click **Why these?** to see which clips contributed and why.
-4. **Preview** renders a draft. Click **Play video** to check the crop, timing and spelling. Double-click a caption to revise it. Select a caption and choose **+ Insert** to try the included `samples\cutaways\reel-film.png` or your own media. Preview again after any changes.
+2. **Choose a style.** For a first run with no references, keep **Styles** on **Auto Mix** and set **Look** to **editorial**, **impact** or **clean**. For Auto Mix, click **References**, copy at least two different videos into that folder, keep **Styles** on **Auto Mix** and choose **auto**.
+3. **Build plan** analyzes the clip. Use **Fine tune** to start with a 30-second maximum and **No music** to hear the original voice. Check the suggested cuts and uncertain words. For Auto Mix, click **Why these?** to see which clips contributed and why.
+4. **Preview** renders a draft. Click **Play video** to check the crop, timing and spelling. Click a colored timeline block to select its row, or filter **All tracks** to **Caption**. Double-click a caption or press Enter to revise it. Select a caption and choose **+ Insert** to try the included `samples\cutaways\reel-film.png` or your own media. Preview again after any changes.
 5. **Export 1080p** saves the final video. Click **Open exports** to find the MP4, SRT, cover, review sheet and edit plan. Use **Load edit** to reopen the `.edit.json` file. Keep the original footage and any inserts in place.
 
 ![Studio with a caption selected and the Insert and Save plan buttons highlighted](Auto%20Mix%20Screenshots/07-Insert.png)
@@ -130,7 +132,7 @@ For the illustrated walkthrough, click **Guide** in Studio or open `Auto Mix Gui
 
 ### Choose a look and place graphics
 
-- Leave **Look** on **auto** to match your speaking rate and the selected reference rhythm. **Why these?** explains the choices. With no reference library yet, pick one of the three looks and leave Styles blank to start with a built-in template. Auto Mix requires two distinct clips.
+- Leave **Look** on **auto** to match your speaking rate and the selected reference rhythm. **Why these?** explains the choices. With no reference library yet, pick one of the three looks and clear manual Styles with **×** to start with a built-in template. Auto Mix requires two distinct clips.
 - Try **editorial** for a serif headline, dark caption strip and a light photo frame. **impact** uses uppercase captions, an animated underline and faster camera moves. **clean** uses a smaller caption treatment and simpler inserts. A chosen reference palette stays in the mix.
 - Enter `Keshav | Video editor` in **Name | Role** to add a speaker introduction. If there's no clear reading window near the opening, Studio skips it and adds a note.
 - Click **Build plan**. Double-click **Headline** to change the large word behind the speaker. Select a **Caption** and click **+ Insert** to put an image or clip at that exact line. **Frame** preserves all edges, **fill** center-crops to portrait and **auto** chooses by aspect ratio. Set 0.5 to 15 seconds. Overlapping inserts are replaced. Double-click a **B-roll** row to remove it or change its framing.

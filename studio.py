@@ -17,11 +17,14 @@ from PIL import Image,ImageTk
 from decisions import favorite
 
 ROOT=Path(__file__).resolve().parent
-BG="#12161c"
-PANEL="#1b222d"
-TEXT="#f4f6fb"
-MUTED="#aeb9cc"
-ACCENT="#9de4cb"
+BG="#11131b"
+PANEL="#1c1f2c"
+FIELD="#2a2f42"
+TEXT="#f6f5fc"
+MUTED="#b0b6cc"
+ACCENT="#b8a4ff"
+MINT="#76dfcd"
+PEACH="#ffbf93"
 
 
 class UpdatePanel:
@@ -114,6 +117,7 @@ class UpdatePanel:
         if restore:
             self.updater.request_restore()
         self.studio.exit_code=updates.RESTART
+        self.studio.dirty=False
         self.studio.close()
 
     def open(self):
@@ -163,15 +167,22 @@ class Studio:
         win.option_add("*Font","{Segoe UI} 10")
         style=ttk.Style()
         style.theme_use("clam")
-        style.configure("TCombobox",fieldbackground="#273142",foreground=TEXT,arrowcolor=ACCENT,background=PANEL)
-        style.map("TCombobox",fieldbackground=[("readonly","#273142")],foreground=[("readonly",TEXT)])
+        style.configure(".",bordercolor=FIELD,lightcolor=FIELD,darkcolor=FIELD,focuscolor=ACCENT)
+        style.configure("TCombobox",fieldbackground=FIELD,foreground=TEXT,arrowcolor=ACCENT,background=FIELD,
+                        padding=3,bordercolor=FIELD,lightcolor=FIELD,darkcolor=FIELD)
+        style.map("TCombobox",bordercolor=[("focus",ACCENT)],arrowcolor=[("active",TEXT)])
+        style.map("TCombobox",fieldbackground=[("readonly",FIELD)],foreground=[("readonly",TEXT)])
         style.configure("Treeview",rowheight=29,fieldbackground=PANEL,background=PANEL,
                         foreground=TEXT,borderwidth=0,font=("Segoe UI",10))
         style.configure("Treeview.Heading",background="#273142",foreground=MUTED,font=("Segoe UI",9,"bold"))
-        style.map("Treeview",background=[("selected","#255247")])
-        style.configure("Horizontal.TProgressbar",background=ACCENT,troughcolor="#293447",thickness=5)
+        style.map("Treeview",background=[("selected","#514571")],foreground=[("selected",TEXT)])
+        style.configure("Vertical.TScrollbar",background=FIELD,troughcolor=PANEL,borderwidth=0,arrowcolor=MUTED,arrowsize=12)
+        style.configure("Treeview.Heading",padding=(4,6),borderwidth=0)
+        style.map("Treeview.Heading",background=[("active",FIELD)])
+        style.configure("Horizontal.TProgressbar",background=ACCENT,troughcolor="#293447",thickness=3,borderwidth=0)
         self.queue=queue.Queue()
         self.busy=False
+        self.dirty=False
         self.report=None
         self.video=None
         self.data=None
@@ -181,42 +192,52 @@ class Studio:
             return tk.Frame(parent,bg=bg)
         self.panel=panel
         bar=panel(win)
-        bar.pack(fill="x",padx=22,pady=(12,8))
-        self.label(bar,"Reels Studio",20,TEXT,True).pack(side="left")
+        bar.pack(fill="x",padx=20,pady=12)
+        logo=tk.Canvas(bar,width=36,height=34,bg=BG,highlightthickness=0)
+        logo.pack(side="left",padx=(0,7))
+        for x,y,c in [(1,5,MINT),(9,2,ACCENT)]:
+            logo.create_polygon(x,y,x+8,y,x+25,y+13,x+8,y+26,x,y+26,x+16,y+13,fill=c)
+        self.label(bar,"Reels Studio",16,TEXT,True).pack(side="left")
         if updates.managed(ROOT) and "--check" not in sys.argv:
             self.updates=UpdatePanel(self,bar)
-        else:
-            self.label(bar,"    /    ON-CAMERA EDITOR",9,ACCENT,True).pack(side="left",pady=(8,0))
-        self.button(bar,"Open exports",lambda:os.startfile(ROOT/"export")).pack(side="right")
-        self.button(bar,"References",lambda:os.startfile(ROOT/"style reference")).pack(side="right",padx=6)
-        self.button(bar,"B-roll",lambda:os.startfile(ROOT/"B-roll")).pack(side="right")
-        self.button(bar,"Load edit",self.load).pack(side="right",padx=8)
+        for title,fn in [("Open exports",lambda:os.startfile(ROOT/"export")),
+                         ("References",lambda:os.startfile(ROOT/"style reference")),
+                         ("B-roll",lambda:os.startfile(ROOT/"B-roll")),
+                         ("Load edit",self.load)]:
+            self.button(bar,title,fn).pack(side="right",padx=(6,0))
         if (ROOT/"Auto Mix Guide.html").is_file():
-            self.button(bar,"Guide",lambda:os.startfile(ROOT/"Auto Mix Guide.html")).pack(side="right")
+            self.button(bar,"Guide",lambda:os.startfile(ROOT/"Auto Mix Guide.html")).pack(side="right",padx=2)
         action=panel(win)
-        action.pack(side="bottom",fill="x",padx=22,pady=10)
-        self.status=self.label(action,"Choose a take. Add at least two videos to References, then build your plan.",10,MUTED)
-        self.status.pack(anchor="w",fill="x")
-        self.progress=ttk.Progressbar(action,mode="indeterminate")
-        self.progress.pack(fill="x",pady=5)
-        for title,fn,accent in [("1   Build plan",lambda:self.run("plan"),False),
-                ("2   Preview",lambda:self.run("preview"),False),
-                ("3   Export 1080p",lambda:self.run("render"),True),
-                ("Play video",self.play,False),("Cover",self.cover,False),("Save favorite",self.like,False)]:
-            self.button(action,title,fn,accent).pack(side="left",padx=(0,7))
+        action.pack(side="bottom",fill="x",padx=20,pady=(10,13))
+        meter=panel(action,FIELD)
+        meter.configure(height=3)
+        meter.pack(fill="x",pady=(0,9))
+        self.progress=ttk.Progressbar(meter,mode="indeterminate")
+        self.steps={}
+        for name,title in [("render","Export 1080p"),("preview","Preview"),("plan","Build plan")]:
+            btn=self.button(action,title,lambda mode=name:self.run(mode),name=="plan")
+            btn.configure(padx=18,pady=8)
+            btn.pack(side="right",padx=(8,0))
+            self.steps[name]=btn
+        self.status=self.label(action,"Select a recording or build from the newest file in raw videos.",10,MUTED)
+        self.status.configure(justify="left",height=2)
+        self.status.pack(side="left",fill="x",expand=True)
+        self.status.bind("<Configure>",lambda e:self.status.configure(wraplength=max(100,e.width-10)))
         main=panel(win)
-        main.pack(fill="both",expand=True,padx=22)
+        main.pack(fill="both",expand=True,padx=20)
         sidebar=panel(main,PANEL)
-        sidebar.pack(side="left",fill="y",padx=(0,14))
-        canvas=tk.Canvas(sidebar,bg=PANEL,bd=0,highlightthickness=0,width=280)
+        sidebar.pack(side="left",fill="y",padx=(0,12))
+        tabs=panel(sidebar,PANEL)
+        tabs.pack(fill="x",padx=14,pady=(14,5))
+        canvas=tk.Canvas(sidebar,bg=PANEL,bd=0,highlightthickness=0,width=312)
         scroll=ttk.Scrollbar(sidebar,command=canvas.yview)
         canvas.configure(yscrollcommand=scroll.set)
         canvas.pack(side="left",fill="y")
         left=panel(canvas,PANEL)
-        canvas.create_window((0,0),anchor="nw",window=left)
+        canvas.create_window((0,0),anchor="nw",window=left,width=312)
         def resize(event):
-            width,height=left.winfo_reqwidth(),left.winfo_reqheight()
-            canvas.configure(width=width,scrollregion=(0,0,width,height))
+            height=left.winfo_reqheight()
+            canvas.configure(scrollregion=(0,0,312,height))
             if height>canvas.winfo_height():
                 scroll.pack(side="right",fill="y")
             else:
@@ -228,73 +249,322 @@ class Studio:
             if scroll.winfo_ismapped() and str(event.widget).startswith(str(canvas)):
                 canvas.yview_scroll(-1 if event.delta>0 else 1,"units")
         win.bind("<MouseWheel>",wheel,add="+")
-        right=panel(main,PANEL)
-        right.pack(side="left",expand=True,fill="both")
-        self.label(left,"SOURCE & STYLE",10,ACCENT,True).pack(anchor="w",padx=14,pady=(11,5))
-        for key,folder,hint in [("take","raw videos","Newest recording"),("ref","style reference","All reference videos"),
-                                ("music","Music","Automatic soundtrack")]:
-            row=panel(left,PANEL)
-            row.pack(fill="x",padx=12,pady=3)
+        setup,details=panel(left,PANEL),panel(left,PANEL)
+        def switch(page):
+            for i,section in enumerate((setup,details)):
+                section.pack_forget()
+                tab_buttons[i].configure(bg=FIELD if i==page else PANEL,fg=ACCENT if i==page else MUTED)
+            (setup,details)[page].pack(fill="x")
+            canvas.yview_moveto(0)
+        tab_buttons=[]
+        for i,title in enumerate(("Media & style","Fine tune")):
+            b=self.button(tabs,title,lambda i=i:switch(i))
+            b.pack(side="left",fill="x",expand=True)
+            tab_buttons.append(b)
+        switch(0)
+        def section(parent,title):
+            self.label(parent,title,12,TEXT,True).pack(anchor="w",padx=16,pady=(16,6))
+        section(setup,"Source files")
+        self.sources={}
+        for key,folder,title in [("take","raw videos","Take"),("ref","style reference","Styles"),("music","Music","Music")]:
+            row=panel(setup,FIELD)
+            row.pack(fill="x",padx=16,pady=4)
             self.inputs[key]=tk.StringVar()
-            entry=self.entry(row,self.inputs[key],26)
-            entry.pack(side="left",expand=True,fill="x",ipady=5)
-            self.button(row,{"take":"Take","ref":"Styles","music":"Music"}[key],lambda k=key,f=folder:self.pick(k,f)).pack(side="left",padx=(5,0))
-        self.label(left,"Blank Styles = auto mix from your library.",9,MUTED).pack(anchor="w",padx=14)
+            pick=self.button(row,title,lambda k=key,f=folder:self.pick(k,f))
+            pick.configure(fg=ACCENT,width=6,padx=2,pady=9,anchor="w")
+            pick.pack(side="left",padx=(8,0))
+            clear=self.button(row,"×",lambda k=key:self.inputs[k].set(""))
+            clear.configure(padx=6,fg=MUTED)
+            clear.pack(side="right")
+            name=self.button(row,"",pick.invoke)
+            name.configure(width=1,anchor="w",font=("Segoe UI",9),padx=0,fg=TEXT)
+            name.pack(side="left",fill="x",expand=True)
+            self.sources[key]=(name,clear)
+            self.inputs[key].trace_add("write",self.source_changed)
+        hint=self.label(setup,"Auto Mix picks references from your library. Choose Styles to narrow the selection.",9,MUTED)
+        hint.configure(wraplength=278,justify="left")
+        hint.pack(anchor="w",padx=16,pady=(5,2))
+        section(setup,"Editing style")
+        section(details,"Timing & text")
         for title,key,value,choices in [
             ("Look","look","auto",art.LOOKS),
             ("Pace","pace","balanced",["balanced","energetic","quiet","learned"]),
             ("Language","language","auto",["auto","en","hi"]),
             ("Start (s)","start","0",None),("Max length (s)","seconds","60",None),
             ("Name | Role","speaker","",None),("Remove (s)","remove","",None),("Word fixes","fix","",None)]:
-            row=panel(left,PANEL)
-            row.pack(fill="x",padx=12,pady=1)
+            row=panel(setup if choices else details,PANEL)
+            row.pack(fill="x",padx=16,pady=5)
             self.label(row,title,10,TEXT).pack(side="left")
             var=self.inputs[key]=tk.StringVar(value=value)
-            ctl=(ttk.Combobox(row,textvariable=var,values=choices,width=16,state="readonly")
-                 if choices else self.entry(row,var,19))
-            ctl.pack(side="right",ipady=2)
-        self.label(left,"Examples   4-6, 10-12    •    drill=reel",9,MUTED).pack(anchor="w",padx=14)
-        toggles=panel(left,PANEL)
-        toggles.pack(fill="x",padx=8,pady=6)
+            ctl=(ttk.Combobox(row,textvariable=var,values=choices,width=15,state="readonly")
+                 if choices else self.entry(row,var,16))
+            ctl.pack(side="right",ipady=4)
+        self.label(details,"Remove     4-6, 10-12\nWord fixes     drill=reel",9,MUTED).pack(anchor="w",padx=16,pady=4)
+        section(details,"Editing options")
+        toggles=panel(details,PANEL)
+        toggles.pack(fill="x",padx=12,pady=6)
         for i,(k,title) in enumerate([("best","Find opening"),("tight","Trim fillers"),("sfx","Sound effects"),
                             ("no-broll","Skip B-roll"),("no-titles","Hide titles"),("mute","No music")]):
             v=self.inputs[k]=tk.BooleanVar()
             tk.Checkbutton(toggles,text=title,variable=v,bg=PANEL,fg=TEXT,activebackground=PANEL,
-                    activeforeground=ACCENT,selectcolor=BG).grid(row=i//2,column=i%2,sticky="w")
+                    activeforeground=ACCENT,selectcolor=BG).grid(row=i//2,column=i%2,sticky="w",pady=4)
+        right=panel(main,PANEL)
+        right.pack(side="left",expand=True,fill="both")
+        self.defaults={k:v.get() for k,v in self.inputs.items()}
+        self.home=panel(right,PANEL)
+        self.home.pack(fill="both",expand=True)
+        self.poster_request=0
+        self.welcome()
+        self.source_changed()
+        self.workspace=panel(right,PANEL)
+        right=self.workspace
         header=panel(right,PANEL)
-        header.pack(fill="x",padx=14,pady=(8,2))
-        self.label(header,"EDIT REVIEW",10,ACCENT,True).pack(side="left")
+        header.pack(fill="x",padx=14,pady=(12,4))
+        self.label(header,"Edit review",13,TEXT,True).pack(side="left")
+        self.button(header,"New reel",self.new_reel).pack(side="left",padx=9)
         self.why_button=self.button(header,"Why these?",self.why)
+        self.why_button.configure(fg=MINT)
         self.why_button.pack(side="right")
         self.button(header,"+ Insert",self.insert,True).pack(side="right",padx=6)
         self.button(header,"Save plan",self.save).pack(side="right")
-        self.summary=self.label(right,"Select a caption to insert an image or video. Double-click rows to edit.",10,MUTED)
+        self.summary=self.label(right,"",10,MUTED)
         self.summary.pack(anchor="w",padx=14)
-        self.sheet=tk.Label(right,bg=PANEL)
-        self.sheet.pack(pady=3)
+        self.timeline=tk.Canvas(right,height=92,bg=BG,bd=0,highlightthickness=0)
+        self.timeline.pack(fill="x",padx=14,pady=(10,7))
+        self.timeline.bind("<Configure>",self.draw_timeline)
+        self.treebar=panel(right,PANEL)
+        self.treebar.pack(fill="x",padx=14,pady=(0,6))
+        self.track=tk.StringVar(value="All tracks")
+        self.filter_box=ttk.Combobox(self.treebar,textvariable=self.track,state="readonly",width=13)
+        self.filter_box.pack(side="left",ipady=3)
+        self.filter_box.bind("<<ComboboxSelected>>",lambda e:self.filter_rows())
+        for title,fn in [("Save favorite",self.like),("Cover",self.cover),("Play video",self.play)]:
+            self.button(self.treebar,title,fn).pack(side="right",padx=(5,0))
+        self.sheet=tk.Label(right,bg=PANEL,bd=0)
+        self.sheet.pack(pady=1)
         frame=panel(right,PANEL)
         frame.pack(fill="both",expand=True,padx=12,pady=(0,10))
         self.tree=ttk.Treeview(frame,columns=("time","kind","info"),show="headings",height=8)
-        for key,label,width in [("time","Seconds",70),("kind","Track",96),("info","Decision",370)]:
-            self.tree.heading(key,text=label)
+        for key,label,width in [("time","Seconds",78),("kind","Track",105),("info","Decision",180)]:
+            self.tree.heading(key,text=label,anchor="w")
             self.tree.column(key,width=width,minwidth=55,stretch=(key=="info"))
         scrollbar=ttk.Scrollbar(frame,command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side="right",fill="y")
         self.tree.pack(side="left",expand=True,fill="both")
         self.tree.bind("<Double-1>",self.change)
+        self.tree.bind("<<TreeviewSelect>>",self.draw_timeline)
+        self.tree.bind("<ButtonRelease-1>",lambda e:self.status.configure(text=self.tree.set(self.tree.focus(),"info")) if self.tree.focus() and not self.busy else None)
+        self.tree.bind("<Return>",lambda e:self.change(None))
+        self.tree.tag_configure("Caption",foreground="#d3c8ff")
+        self.tree.tag_configure("Transition",foreground=MINT)
+        self.tree.tag_configure("B-roll",foreground=PEACH)
+        self.tree.tag_configure("stripe",background="#222636")
+        self.show_setup=lambda:switch(0)
+        self.show_details=lambda:switch(1)
+        self.win.bind("<Control-o>",lambda e:None if self.busy else self.load())
+        self.win.bind("<Control-s>",lambda e:None if self.busy else self.save())
         self.win.after(120,self.poll)
         self.win.protocol("WM_DELETE_WINDOW",self.close)
+
+    def new_reel(self):
+        if self.busy or not messagebox.askokcancel("New reel","Return to the start screen? Unsaved changes will be lost."):
+            return
+        self.dirty=False
+        self.data=self.video=self.report=None
+        for key,value in self.defaults.items():
+            self.inputs[key].set(value)
+        self.workspace.pack_forget()
+        self.show_setup()
+        for child in self.home.winfo_children():
+            child.destroy()
+        self.home.pack(fill="both",expand=True)
+        self.welcome()
+        self.source_changed()
+        self.highlight_step("plan")
+        self.status.configure(text="Choose your next recording.")
+
+    def highlight_step(self,step):
+        for mode,b in self.steps.items():
+            b.configure(bg=ACCENT if mode==step else FIELD,fg=BG if mode==step else TEXT)
+
+    def welcome(self):
+        p=self.home
+        recent=sorted((ROOT/"export").glob("*.edit.json"),key=lambda path:path.stat().st_mtime,reverse=True)[:3]
+        if recent:
+            shelf=self.panel(p,PANEL)
+            shelf.pack(side="bottom",fill="x",padx=20,pady=(5,18))
+            self.label(shelf,"Recent edits",11,TEXT,True).pack(anchor="w",pady=(0,8))
+            row=self.panel(shelf,PANEL)
+            row.pack(fill="x")
+            for i,path in enumerate(recent):
+                row.columnconfigure(i,weight=1,uniform="recent")
+                b=self.button(row,path.name[:-10],lambda f=path:self.load(f))
+                b.configure(width=1,anchor="w",font=("Segoe UI",9),pady=8)
+                b.grid(row=0,column=i,sticky="ew",padx=(0,5))
+                b.bind("<Configure>",lambda e,t=path.name[:-10]:self.recent_title(e,t))
+                jpg=path.with_name(path.name[:-10]+".cover.jpg")
+                if jpg.is_file():
+                    try:
+                        with Image.open(jpg) as im:
+                            im.thumbnail((36,52))
+                            b.photo=ImageTk.PhotoImage(im)
+                        b.configure(image=b.photo,compound="left",text="   "+b["text"],height=50,pady=3)
+                    except OSError:
+                        pass
+        center=self.panel(p,PANEL)
+        center.pack(expand=True)
+        artboard=tk.Canvas(center,width=320,height=172,highlightthickness=0,bg=PANEL)
+        artboard.pack()
+        self.artboard=artboard
+        # Three staggered portrait frames for picture, sound and titles.
+        artboard.create_polygon(37,37,116,21,140,141,61,157,fill="#475975")
+        artboard.create_polygon(44,42,111,29,132,136,65,149,fill="#243950")
+        for i in range(18):
+            x=57+i*3
+            y=98-i*.6
+            a=(4,8,16,9,14,25,19,11,17,31,26,15,6,11,15,6,3,7)[i]
+            artboard.create_line(x-a*.19,y-a,x+a*.19,y+a,fill=MINT,width=2)
+        artboard.create_polygon(204,21,283,37,259,157,180,141,fill="#705796")
+        artboard.create_polygon(209,29,276,42,255,149,188,136,fill="#493863")
+        artboard.create_text(236,86,text="Aa",angle=-11,font=("Georgia",25,"bold"),fill="#ebd3ff")
+        artboard.create_rectangle(110,5,210,165,fill=PANEL,outline=PANEL,width=5)
+        artboard.create_rectangle(113,8,207,162,fill="#ffb88c",outline="")
+        artboard.create_oval(135,32,185,82,fill="#ffebbc",outline="")
+        for color,points in [("#df746e",(113,75,137,55,177,95,207,63)),
+                             ("#805181",(113,104,158,72,185,98,207,86)),
+                             ("#483874",(113,120,137,103,166,123,207,92)),
+                             ("#302952",(113,137,167,114,207,139))]:
+            artboard.create_polygon(*points,207,162,113,162,fill=color)
+        artboard.create_polygon(151,71,151,99,174,85,fill="white")
+        self.headline=self.label(center,"Start a new reel",21,TEXT,True)
+        self.headline.pack(pady=(12,0))
+        self.intro=self.label(center,"Choose a recording. Auto Mix will plan your cuts and captions.",10,MUTED)
+        self.intro.pack(pady=(2,15))
+        self.begin=self.button(center,"Choose recording",self.begin_edit,True)
+        self.begin.configure(padx=22,pady=9)
+        self.begin.pack()
+
+    def recent_title(self,event,title):
+        button=event.widget
+        space=event.width-24
+        prefix=""
+        if hasattr(button,"photo"):
+            space-=button.photo.width()
+            prefix="   "
+        def measure(s):
+            return int(button.tk.call("font","measure",button["font"],prefix+s))
+        text=title
+        if measure(title)>space:
+            while len(text)>1 and measure(text+"…")>space:
+                text=text[:-1]
+            text+="…"
+        if button["text"]!=prefix+text:
+            button.configure(text=prefix+text)
+
+    def begin_edit(self):
+        if self.inputs["take"].get():
+            self.run("plan")
+        else:
+            self.pick("take","raw videos")
+
+    def source_changed(self,*args):
+        for k,default in [("take","Newest recording"),("ref","Auto Mix"),("music","Automatic")]:
+            value=self.inputs[k].get()
+            name,clear=self.sources[k]
+            title=Path(value).name if value else default
+            if k=="ref" and "|" in value:
+                title=f"{len(value.split('|'))} references"
+            name.configure(text=title if len(title)<23 else title[:14]+"…"+title[-7:])
+            clear.configure(text="×" if value else "+",command=(lambda k=k:self.inputs[k].set("")) if value else name.invoke)
+        path=self.inputs["take"].get()
+        take=Path(path).name
+        if getattr(self,"last_take",None)!=path:
+            self.last_take=path
+            self.poster_request+=1
+            self.artboard.delete("poster")
+            if path and not self.data and not getattr(self,"loading",False):
+                self.poster(path,self.poster_request)
+        self.begin.configure(text="Build plan" if take else "Choose recording")
+        self.headline.configure(text="Ready to edit" if take else "Start a new reel")
+        self.intro.configure(text=(take if len(take)<52 else take[:30]+"…"+take[-18:]) or
+                             "Choose a recording. Auto Mix will plan your cuts and captions.")
+
+    def poster(self,path,request):
+        # Decode only the chosen local recording, off Tk's event loop.
+        def worker():
+            try:
+                if not Path(path).is_file():
+                    return
+                result=subprocess.run(["ffmpeg","-loglevel","error","-nostdin","-ss","0.1","-i",path,
+                                       "-frames:v","1","-vf","scale=316:168:force_original_aspect_ratio=decrease",
+                                       "-f","image2pipe","-vcodec","png","-"],
+                                      capture_output=True,timeout=10,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                if result.returncode==0 and result.stdout:
+                    self.queue.put(("poster",request,result.stdout))
+            except (OSError,subprocess.TimeoutExpired):
+                pass
+        threading.Thread(target=worker,daemon=True).start()
+
+    def filter_rows(self,select=None):
+        kind=self.track.get()
+        for row in self.all_rows:
+            if kind=="All tracks" or self.tree.set(row,"kind")==kind:
+                self.tree.move(row,"","end")
+            else:
+                self.tree.detach(row)
+        if select:
+            self.tree.selection_set(select)
+            self.tree.focus(select)
+            self.tree.see(select)
+        else:
+            self.tree.selection_remove(*self.tree.selection())
+            self.tree.yview_moveto(0)
+        self.draw_timeline()
+
+    def draw_timeline(self,event=None):
+        if not self.data or not hasattr(self,"rows"):
+            return
+        c=self.timeline
+        c.delete("all")
+        width=max(10,c.winfo_width()-108)
+        duration=max(.01,self.data["output_seconds"])
+        def at(frame):
+            return 82+round(min(1,max(0,frame/30/duration))*width)
+        for i in range(6):
+            x=82+width*i/5
+            c.create_text(x,12,text=f"{duration*i/5:.1f}s",font=("Segoe UI",8),fill=MUTED)
+            c.create_line(x,23,x,86,fill=FIELD)
+        for i,(title,color) in enumerate([("Caption",ACCENT),("Graphics",MINT),("B-roll",PEACH)]):
+            c.create_text(10,32+i*21,text=title,font=("Segoe UI",9),fill=color,anchor="w")
+        for row,item in self.rows.items():
+            lane={"Caption":0,"B-roll":2}.get(self.tree.set(row,"kind"),1)
+            x=at(item["frame"])
+            end=at(item.get("end",item["frame"]+3))
+            y=25+21*lane
+            clip=c.create_rectangle(x,y,max(x+3,end-2),y+14,fill=(ACCENT,MINT,PEACH)[lane],
+                                    outline=TEXT if row in self.tree.selection() else "",width=2)
+            c.tag_bind(clip,"<Enter>",lambda e:c.configure(cursor="hand2"))
+            c.tag_bind(clip,"<Leave>",lambda e:c.configure(cursor=""))
+            c.tag_bind(clip,"<Button-1>",lambda e,r=row:self.jump(r))
+
+    def jump(self,row):
+        self.track.set("All tracks")
+        self.filter_rows(row)
+        self.status.configure(text="Double-click the selected row to edit it.")
 
     def label(self,p,text,size,fg,bold=False):
         return tk.Label(p,text=text,font=("Segoe UI",size,"bold" if bold else "normal"),
                         bg=p["bg"],fg=fg,anchor="w")
 
     def button(self,p,title,cmd,accent=False):
-        b=tk.Button(p,text=title,command=cmd,bg=ACCENT if accent else "#2c394b",
+        b=tk.Button(p,text=title,command=cmd,bg=ACCENT if accent else FIELD,
              fg=BG if accent else TEXT,padx=10,pady=5,relief="flat",cursor="hand2",bd=0,
-             activebackground="#82cfb4",activeforeground=BG)
+             font=("Segoe UI Semibold",10),activebackground="#e1d8ff",activeforeground=BG)
+        b.bind("<Enter>",lambda e:b.configure(state="active") if b["state"]!="disabled" else None)
+        b.bind("<Leave>",lambda e:b.configure(state="normal") if b["state"]!="disabled" else None)
         self.buttons.append(b)
+        b.bind("<Destroy>",lambda e:self.buttons.remove(b) if b in self.buttons else None)
         return b
 
     def entry(self,p,var,width):
@@ -313,14 +583,22 @@ class Studio:
         name=filedialog.askopenfilename(initialdir=ROOT/folder)
         if name:
             self.inputs[key].set(name)
+            if key=="take":
+                self.status.configure(text="Choose Styles for specific references, or leave Auto Mix on and build your plan.")
 
-    def load(self):
-        path=filedialog.askopenfilename(initialdir=ROOT/"export",filetypes=[("Edit plan","*.edit.json")])
-        if path:
+    def replace_allowed(self):
+        return not self.dirty or messagebox.askokcancel("Unsaved changes","Discard your unsaved timeline changes?")
+
+    def load(self,path=None):
+        path=path or filedialog.askopenfilename(initialdir=ROOT/"export",filetypes=[("Edit plan","*.edit.json")])
+        if path and self.replace_allowed():
             try:
+                self.loading=True
                 self.show(Path(path),loaded=True)
             except (OSError,ValueError,KeyError):
                 messagebox.showerror("Edit report","Select a current Reels Studio plan.")
+            finally:
+                self.loading=False
 
     def show(self,path,loaded=False):
         data=json.loads(path.read_text(encoding="utf8"))
@@ -337,15 +615,19 @@ class Studio:
                               ("no-broll",False),("no-titles",False),("tight",False),("best",False)):
                 self.inputs[k].set(recipe.get("controls",{}).get(k,default))
             self.status.configure(text="Loaded "+path.name+"   /   Select a caption or double-click a row to edit.")
+        self.home.pack_forget()
+        self.workspace.pack(fill="both",expand=True)
         self.data,self.report=data,path
+        self.dirty=False
         self.settings={k:v.get() for k,v in self.inputs.items()}
         self.review()
         base=str(path)[:-len(".edit.json")]
         self.video=Path(base+".mp4")
+        self.highlight_step("render" if self.video.is_file() else "preview")
         jpg=Path(base+".review.jpg")
         if jpg.is_file():
             with Image.open(jpg) as im:
-                im.thumbnail((max(380,self.tree.winfo_width()-20),150))
+                im.thumbnail((max(380,self.tree.winfo_width()-20),88))
                 self.img=ImageTk.PhotoImage(im)
             self.sheet.configure(image=self.img)
 
@@ -353,11 +635,14 @@ class Studio:
         data=self.data
         timeline=data["timeline"]
         self.video=None
+        self.highlight_step("preview")
         self.sheet.configure(image="")
-        self.tree.delete(*self.tree.get_children())
+        self.tree.delete(*getattr(self,"all_rows",()))
+        self.all_rows=[]
         self.rows={}
         def add(t,kind,text,item=None):
-            row=self.tree.insert("","end",values=("" if t is None else f"{t:.2f}",kind,text))
+            row=self.tree.insert("","end",values=("" if t is None else f"{t:.2f}",kind,text),tags=(kind,"stripe" if len(self.all_rows)%2 else "plain"))
+            self.all_rows.append(row)
             if item is not None:
                 self.rows[row]=item
         for role,choice in data["style"].get("sources",{}).items():
@@ -389,9 +674,14 @@ class Studio:
             add(0,"Suggestion",note)
         mix=data["style"]
         count=(f"{len(mix['measurements'])} of {mix['reference_count']} refs" if mix.get("reference_count") else "Template")
-        self.summary.configure(text=f"{data['output_seconds']:.1f}s   /   {count}   /   {mix.get('look','classic').title()}   /   Select a caption, then + Insert")
+        kinds=list(dict.fromkeys(self.tree.set(r,"kind") for r in self.all_rows))
+        self.filter_box.configure(values=["All tracks",*kinds])
+        self.track.set("All tracks")
+        self.draw_timeline()
+        self.summary.configure(text=f"{data['output_seconds']:.1f}s   /   {count}   /   {mix.get('look','classic').title()}")
 
     def edited(self,message):
+        self.dirty=True
         plan=self.data["timeline"]
         self.data.pop("checks",None)
         self.data["graphics_notes"]=[]
@@ -549,7 +839,7 @@ class Studio:
         return pop
 
     def change(self,event):
-        row=self.tree.identify_row(event.y)
+        row=self.tree.identify_row(event.y) if event else self.tree.focus()
         if self.busy or row not in getattr(self,"rows",{}):
             return
         line=self.rows[row]
@@ -637,6 +927,8 @@ class Studio:
         return args
 
     def run(self,mode):
+        if self.busy or (mode=="plan" and not self.replace_allowed()):
+            return
         try:
             cmd=self.command(mode)
         except ValueError as e:
@@ -644,6 +936,7 @@ class Studio:
             return
         self.busy=True
         self.running_settings={k:v.get() for k,v in self.inputs.items()}
+        self.progress.place(x=0,y=0,relwidth=1,height=3)
         self.progress.start(18)
         self.status.configure(text="Starting local analysis…")
         for b in self.buttons:
@@ -669,10 +962,17 @@ class Studio:
     def poll(self):
         while not self.queue.empty():
             msg=self.queue.get()
+            if msg[0]=="poster":
+                if msg[1]==self.poster_request and not self.data:
+                    self.poster_image=tk.PhotoImage(data=msg[2])
+                    self.artboard.create_rectangle(0,0,320,172,fill=PANEL,outline="",tags="poster")
+                    self.artboard.create_image(160,86,image=self.poster_image,tags="poster")
+                continue
             if msg[0]=="progress":
                 self.status.configure(text=msg[1][:115])
             else:
                 self.progress.stop()
+                self.progress.place_forget()
                 self.busy=False
                 for b in self.buttons:
                     b.configure(state="normal")
@@ -691,7 +991,10 @@ class Studio:
         if self.busy:
             self.status.configure(text="A local edit is running. Please wait for it to finish.")
             return
-        self.win.destroy()
+        if self.replace_allowed():
+            self.win.destroy()
+        else:
+            self.exit_code=0
 
 
 if __name__=="__main__":

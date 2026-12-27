@@ -80,5 +80,46 @@ class StudioTests(TestCase):
             decisions.favorite(path)
             self.assertEqual(decisions.preferences({},"learned")["accent"],[250,211,100])
 
+    def test_studio_review_navigation(self):
+        try:
+            import studio
+        except ImportError as error:
+            self.skipTest(str(error))
+        try:
+            win=studio.tk.Tk()
+        except studio.tk.TclError as error:
+            self.skipTest(str(error))
+        win.withdraw()
+        self.addCleanup(win.destroy)
+        with mock.patch.object(studio,"ROOT",self.root):
+            ui=studio.Studio(win)
+            path=self.root/"export"/"sample.edit.json"
+            plan=dict(recipe=dict(take="recording.mp4",refs=["first.mp4","second.mp4"]),
+                      timeline=dict(captions=[dict(frame=0,end=20,text="Hello")],
+                                    titles=[],cutaways=[],events=[dict(frame=21,kind="push")]),
+                      style={},output_seconds=2,review_source_seconds=[],removed_source_seconds=[],
+                      story=dict(hook_options=[],notes=[]))
+            path.write_text(json.dumps(plan),encoding="utf8")
+            ui.load(path)
+            win.update_idletasks()
+            self.assertEqual(ui.sources["ref"][0]["text"],"2 references")
+            caption,transition=ui.tree.get_children()
+            ui.track.set("Caption")
+            ui.filter_rows()
+            self.assertEqual(ui.tree.get_children(),(caption,))
+            ui.jump(transition)
+            self.assertEqual(ui.tree.selection(),(transition,))
+            self.assertEqual(ui.tree.get_children(),(caption,transition))
+            self.assertEqual(ui.track.get(),"All tracks")
+            ui.dirty=True
+            with mock.patch.object(studio.messagebox,"askokcancel",return_value=False):
+                ui.new_reel()
+                self.assertEqual(ui.report,path)
+            with mock.patch.object(studio.messagebox,"askokcancel",return_value=True):
+                ui.new_reel()
+            self.assertIsNone(ui.data)
+            self.assertEqual(ui.inputs["ref"].get(),"")
+            self.assertEqual(ui.sources["ref"][0]["text"],"Auto Mix")
+
     def test_phone_rotation(self):
         self.assertEqual(dimensions({"width":1920,"height":1080,"side_data_list":[{"rotation":90}]}),(1080,1920))
