@@ -2,13 +2,31 @@
 
 Turn a talking-head recording into a vertical short with your own voice, timed captions, automatic cuts, graphics and optional B-roll. Export a 1080 × 1920 MP4 at 30 fps, a cover and a subtitle file. You can start with **one video** and a built-in look, or supply two or more reference videos for Auto Mix.
 
-[Install on Windows](#install-on-windows) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Command line](#other-engine-commands)
+**[Download Reels Studio Setup for Windows x64](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe)** · [SHA-256 checksum](https://github.com/keshavDixit0511/video-editing-engine-ai/blob/main/installer/ReelsStudioSetup.exe.sha256)
+
+[One-click setup](#install-on-windows) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Manual install](#manual-install) · [Command line](#other-engine-commands)
 
 ## Install on Windows
 
-These steps are for a 64-bit Windows PC. The desktop app and launchers were tested on Windows. An NVIDIA GPU is optional. The CPU can handle transcription and encoding. Allow several GB of free space for dependencies, models and temporary video files. Keep extra space for exports and their reference copies.
+**Windows 10 or 11 on an Intel or AMD 64-bit PC.** Keep your internet connection active and allow at least 6 GB of free space for setup and caches, plus room for recordings and exports. An NVIDIA GPU is optional. The editor also supports CPU encoding.
 
-You need internet access for setup. Once the models are cached, editing your own recording runs locally. No paid API key is required. The optional **demo** and text-to-speech commands send their scripts to Microsoft Edge TTS over the internet.
+1. Download **[ReelsStudioSetup.exe](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe)** and double-click it. You only need this file. Setup starts automatically without a terminal, Git or a separate Python installation.
+2. Leave the setup window open while it downloads and checks Python, editing libraries, FFmpeg, Node.js, Hyperframes, the rendering browser, and the speech and vision models. It can take several minutes. If a required Visual C++ runtime is missing, Windows may ask for permission to install Microsoft's package.
+3. Choose **Open Studio**. Use the **Reels Studio** desktop shortcut next time. Jump to [your first reel](#edit-your-first-reel).
+
+This is an **online installer**. It includes the editor, templates, guide and sample image. Larger components download on first setup. Windows may show an unknown publisher warning because the installer is unsigned. Use the download from this repository and check the [published checksum](https://github.com/keshavDixit0511/video-editing-engine-ai/blob/main/installer/ReelsStudioSetup.exe.sha256) if needed. Keep your Windows security settings enabled.
+
+Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste that path into File Explorer to find `Open Studio.cmd`, `raw videos`, `style reference` and `export`. The private tools don't replace your system's Python, Node.js or FFmpeg. A previous Git clone stays separate. Copy any media you want to reuse into the new installation or select it with **Take** and **Styles**.
+
+- **Interrupted setup** — Use **View log**, check your connection and select **Retry**. You can also close Studio and run the same installer again. Verified tool downloads are reused. The installer updates application files and leaves recordings, user assets, edit plans and exports in place.
+- **Privacy** — Editing a recording runs locally after setup. There is no paid API key. The optional **demo** and text-to-speech commands send the supplied script to Microsoft Edge TTS over the internet.
+- **Removal** — Back up your media, exports, templates and favorites first. Close Studio, remove its shortcut, then remove the dedicated `%LOCALAPPDATA%\ReelsStudio` folder. Shared package caches and the Microsoft runtime may remain.
+
+[Installer source, build and verification notes](https://github.com/keshavDixit0511/video-editing-engine-ai/tree/main/installer#readme)
+
+## Manual install
+
+Skip this section if you used the installer. These instructions are for running from source or developing the editor.
 
 ### 1. Install the tools
 
@@ -87,6 +105,8 @@ For the illustrated walkthrough, click **Guide** in Studio or open `Auto Mix Gui
 
 | Problem | What to try |
 | --- | --- |
+| Setup is interrupted | Close Studio, relaunch the installer and retry. Read `%LOCALAPPDATA%\ReelsStudio\setup.log` for the failing step. |
+| The shortcut is missing | Open `%LOCALAPPDATA%\ReelsStudio` in File Explorer and double-click `Open Studio.cmd`. |
 | A command is not recognized | Open a new PowerShell window. Check the tool's installation and PATH. Use `npm.cmd` for the commands above. |
 | Studio closes immediately | Open PowerShell in the project folder and run `.\.venv\Scripts\python.exe studio.py` to see the error. If Tk is missing, enable Tcl/Tk in the Python installer. |
 | A model or the browser is missing | Reconnect to the internet and rerun the corresponding download command in step 3. Keep the project `.cache` and your user account's Hugging Face and Hyperframes caches. |
@@ -186,7 +206,7 @@ Use original recording seconds for `--start` and `--remove`. Repeat `--remove` f
 
 ## Other engine commands
 
-Open PowerShell in the folder containing `engine.cmd`. The launcher selects this folder's Python environment and Hyperframes installation automatically.
+Open PowerShell in the folder containing `engine.cmd`. For the installer version, that folder is `%LOCALAPPDATA%\ReelsStudio`. The launcher selects this folder's Python environment and Hyperframes installation automatically.
 
 ```powershell
 .\engine.cmd doctor
