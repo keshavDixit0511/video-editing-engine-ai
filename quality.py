@@ -1,0 +1,89 @@
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+
+import psutil
+
+
+class Meter:
+    def __enter__(self):
+        self.start=time.monotonic()
+        self.stop=threading.Event()
+        self.peak=0
+        self.low=psutil.virtual_memory().available
+        def watch():
+            process=psutil.Process()
+            while not self.stop.is_set():
+                rss=0
+                for p in [process]+process.children(recursive=True):
+                    try:
+                        rss+=p.memory_info().rss
+                    except psutil.Error:
+                        pass
+                self.peak=max(self.peak,rss)
+                self.low=min(self.low,psutil.virtual_memory().available)
+                self.stop.wait(.4)
+        self.thread=threading.Thread(target=watch,daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self,*args):
+        self.stop.set()
+        self.thread.join()
+
+    def results(self):
+        return dict(seconds=round(time.monotonic()-self.start,2),sampled_process_tree_mib=round(self.peak/2**20),
+                    min_free_mib=round(self.low/2**20))
+
+
+def encoder(force_cpu):
+    if force_cpu:
+        return "cpu"
+    try:
+        p=subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","color=size=1080x1920:rate=30",
+                          "-frames:v","2","-c:v","h264_nvenc","-f","null","-"],
+                          capture_output=True,timeout=12)
+        if p.returncode==0:
+            return "nvenc"
+    except subprocess.TimeoutExpired:
+        pass
+    return "cpu"
+
+
+def verify(target,plan,preview,probe):
+    v,a=probe(target)
+    duration=plan["frames"]/30
+    skew=abs(float(a["duration"])-duration)
+    if (int(v["nb_frames"])!=plan["frames"] or skew>.085 or v["codec_name"]!="h264"
+            or a["codec_name"]!="aac" or v["pix_fmt"]!="yuv420p"
+            or (v["width"],v["height"])!=((540,960) if preview else (1080,1920))):
+        raise SystemExit("Export failed frame, audio or format checks.")
+    test=subprocess.run(["ffmpeg","-nostdin","-hide_banner","-nostats","-xerror","-threads","3","-i",str(target),
+        "-vf","scale=180:320,blackdetect=d=0.10:pix_th=0.075,freezedetect=n=-54dB:d=1.5",
+        "-af","volumedetect","-f","null","-"],stderr=subprocess.PIPE,check=True)
+    log=test.stderr.decode(errors="replace")
+    levels=re.findall(r"max_volume: ([-\d.]+) dB",log)
+    if not levels or float(levels[-1])<-55:
+        raise SystemExit("Export is silent or too quiet. Check the microphone.")
+    issues=[]
+    if float(levels[-1])>=-.1:
+        issues.append("Check audio peaks.")
+    for label,t in re.findall(r"(black_start|freeze_start):\s*([\d.]+)",log):
+        issues.append(f"{label} at {t}s")
+    for line in plan["captions"]:
+        if not .14<=line["y"]<=.76 or line["end"]-line["frame"]<4:
+            issues.append(f"Caption position or speed at {line['frame']/30:.2f}s")
+    return dict(video=[v["width"],v["height"]],duration_difference_ms=round(skew*1000,1),
+                peak_dbfs=float(levels[-1]),issues=issues,full_decode=True)
+
+
+def contact(work,seconds):
+    out=work/"review.jpg"
+    subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(work/"short.mp4"),"-vf",
+        f"fps={6/seconds}:round=up,scale=225:400,tile=6x1:padding=4:color=0x101218","-frames:v","1",
+        "-q:v","2",str(out)],check=True)
+    return out

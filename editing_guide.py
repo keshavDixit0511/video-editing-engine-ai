@@ -1,0 +1,116 @@
+"""A movable, standalone walkthrough for the Reels Studio desktop editor."""
+from pathlib import Path
+import sys
+import tkinter as tk
+
+from PIL import Image, ImageTk
+
+ROOT = Path(__file__).resolve().parent
+STEPS = [
+    ("Choose your recording", "Take",
+     "In Source & Style, click Take. Pick the video where you speak to the camera. Choose the video file with your original sound.",
+     "You can pick a file anywhere on your laptop. If Take is blank, Studio uses the newest file in raw videos."),
+    ("Build your library", "References   /   Styles",
+     "Click References. Put at least two different videos in style reference. Leave Styles blank so Studio chooses a mix for each take.",
+     "To limit the pool, click Styles and select multiple videos. Review shows which sources guide pacing, captions, motion, color and sound."),
+    ("Set your first cut", "Pace  /  Language  /  Max length",
+     "Try balanced, auto and 30 seconds. Keep Start at 0. For a long recording, check Find opening. Select Trim fillers to remove clear isolated hesitations.",
+     "Leave Hide titles unchecked for words behind you. Choose No music to hear your voice alone."),
+    ("Review proposed cuts", "1   Build plan",
+     "Click Build plan and wait for Edit Review. Check raw points to moments in your original recording. Cut raw shows what the editor removed.",
+     "To skip seconds 8 to 11, enter 8-11 in Remove (s). Then build again. Do this before editing individual captions."),
+    ("Correct the details", "Edit Review",
+     "Double-click a Caption row and type the correct words. Double-click a Transition to choose push, whip, wipe, rack, match or none.",
+     "Go straight to Preview after these changes. Building a new plan replaces the manual changes."),
+    ("Watch the draft", "2   Preview   /   Play video",
+     "Click Preview, wait until the draft is saved, then click Play video. Listen for chopped words and check that captions and large titles are easy to read.",
+     "You can correct a caption or transition and preview again. The draft is 540 × 960."),
+    ("Save the finished short", "3   Export 1080p   /   Open exports",
+     "Click Export 1080p. When it finishes, click Open exports at the top right. Play the newest render MP4 to check the final video.",
+     "Studio automatically adds a copy and its style settings to style reference / Studio edits. The next plan can use them. Nothing is posted online."),
+]
+PRACTICE = ("Try the sample first", "Load edit   /   Play video",
+            "Click Load edit at the top right. In export, select Studio-Example.edit.json. Click Play video to see the finished example.",
+            "Try changing a caption and click Preview. To switch to your footage, select Take and Style, then click Build plan.")
+
+
+class Guide:
+    def __init__(self, window):
+        self.w = window
+        self.index = 0
+        window.title("Reels Studio  •  Walkthrough")
+        window.configure(bg="#18222d")
+        window.resizable(False, False)
+        window.attributes("-topmost", True)
+        def label(size, color, weight="normal"):
+            item = tk.Label(window, font=("Segoe UI", size, weight), wraplength=327,
+                            bg="#18222d", fg=color, justify="left", anchor="w")
+            item.pack(anchor="w", padx=18, pady=(10,0))
+            return item
+        self.step = label(9, "#9de4cb", "bold")
+        self.title = label(15, "#ffffff", "bold")
+        self.control = label(10, "#9de4cb", "bold")
+        self.body = label(11, "#f1f5f9")
+        self.note = label(10, "#b9c9da")
+        self.image = None
+        contact = ROOT/"export"/"Studio-Example.review.jpg"
+        if contact.is_file():
+            with Image.open(contact) as im:
+                im.thumbnail((325, 96))
+                self.image = ImageTk.PhotoImage(im)
+        self.preview = tk.Label(window, bg="#18222d", borderwidth=0)
+        self.preview.pack(pady=(8,0))
+        row = tk.Frame(window,bg="#18222d",width=330)
+        row.pack(fill="x",padx=18,pady=(5,16))
+        def button(text, command, side, accent=False):
+            b = tk.Button(row, text=text, command=command, font=("Segoe UI",10,"bold"),
+                          bg="#9de4cb" if accent else "#32465a",fg="#10212a" if accent else "#fff",
+                          relief="flat", padx=12, pady=5, cursor="hand2")
+            b.pack(side=side,padx=3)
+            return b
+        self.back = button("Back",self.previous,"left")
+        self.sample = button("Sample",self.practice,"left")
+        self.next = button("Next",self.advance,"right",True)
+        window.bind("<Escape>",lambda event: window.destroy())
+        self.show(0)
+        window.update_idletasks()
+        window.geometry(f"370x{window.winfo_reqheight()}+{max(0,window.winfo_screenwidth()-414)}+118")
+
+    def show(self, index):
+        self.index = index
+        title, control, body, note = PRACTICE if index<0 else STEPS[index]
+        self.step.configure(text="PRACTICE" if index<0 else f"STEP  {index+1}  /  {len(STEPS)}")
+        for label, text in zip((self.title,self.control,self.body,self.note),(title,control,body,note)):
+            label.configure(text=text)
+        self.back.configure(state="normal" if index>0 else "disabled")
+        self.sample.configure(state="disabled" if index<0 else "normal")
+        self.next.configure(text="Start" if index<0 else "Done" if index==len(STEPS)-1 else "Next")
+        self.preview.configure(image=self.image if self.image and index in (-1,5) else "")
+        self.w.update_idletasks()
+        self.w.geometry(f"370x{self.w.winfo_reqheight()}")
+
+    def practice(self):
+        self.show(-1)
+
+    def previous(self):
+        self.show(max(0,self.index-1))
+
+    def advance(self):
+        if self.index==len(STEPS)-1:
+            self.w.destroy()
+        else:
+            self.show(self.index+1)
+
+
+if __name__=="__main__":
+    app=tk.Tk()
+    if "--check" in sys.argv:
+        app.withdraw()
+    guide=Guide(app)
+    if "--check" in sys.argv:
+        for n in range(-1,len(STEPS)):
+            guide.show(n)
+            print(guide.title.cget("text"),app.winfo_reqheight())
+        app.destroy()
+    else:
+        app.mainloop()

@@ -1,0 +1,13 @@
+{
+  "name": "reels-studio",
+  "private": true,
+  "scripts": {
+    "hf": "hyperframes",
+    "doctor": "engine.cmd doctor",
+    "demo": "engine.cmd demo"
+  },
+  "dependencies": {
+    "gsap": "3.15.1",
+    "hyperframes": "0.10.57"
+  }
+}

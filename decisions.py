@@ -1,0 +1,178 @@
+"""Make the edit explainable. All decisions use frames at 30 fps unless labelled seconds."""
+import json
+import re
+from difflib import SequenceMatcher
+from pathlib import Path
+
+import numpy as np
+
+from short_timeline import FPS, key, phrases, plan
+
+ROOT = Path(__file__).resolve().parent
+PREFS = ROOT / ".studio"
+SPEED = {"quiet":1.45, "balanced":1, "energetic":.72}
+HOOK = set("why how stop secret imagine mistake what never best biggest here's problem truth wait watch avoid क्या क्यों कैसे गलती सबसे".split())
+CTA = set("subscribe follow save share try comment start join download बताओ करो आज".split())
+FILLERS = {"uh","um","umm","uhh","erm","hmm","अं","उम्म"}
+COMMON = set("have what than here with from they this will when really your just that then into about there were their next like the are you and for was our".split())
+
+
+def tokens(text):
+    return set(re.findall(r"[^\W_]+", text.casefold()))
+
+
+def sentences(transcript):
+    current = []
+    for segment in transcript["segments"]:
+        for w in segment.get("words",[]):
+            if current and (w["start"]-current[-1]["end"]>.62 or w["end"]-current[0]["start"]>9):
+                yield current
+                current = []
+            current.append(w)
+            if w["word"].strip().endswith((".", "!", "?", "।")):
+                yield current
+                current = []
+    if current:
+        yield current
+
+
+def story(transcript, observations):
+    results = []
+    for group in sentences(transcript):
+        a,b = group[0]["start"],group[-1]["end"]
+        text = "".join(w["word"] for w in group).strip()
+        quality = [x["quality"] for x in observations if a<=x["t"]<=b]
+        confidence = float(np.mean([w.get("probability",.8) for w in group]))
+        score = (1.6*bool(tokens(text)&HOOK)+.9*("?" in text)+.8*bool(re.search(r"\d",text))
+                 +min(len(group)/6,1)+confidence+(float(np.mean(quality)) if quality else .5))
+        results.append(dict(start=a,end=b,text=text,score=round(score,3),
+                            quality=round(float(np.mean(quality)),2) if quality else .5,
+                            confidence=round(confidence,2)))
+    return results
+
+
+def editorial(audio, transcript, observations, seconds, manual, keep, best, tight):
+    sections = story(transcript,observations)
+    cuts = list(manual)
+    flags, reasons = [],[]
+    for left,right in zip(sections,sections[1:]):
+        a,b = left["text"].casefold(),right["text"].casefold()
+        similarity = SequenceMatcher(None,a,b).ratio()
+        if min(len(a.split()),len(b.split()))>=3 and similarity>=.65:
+            flags.append([left["start"],"Similar takes. Check the meaning of both lines."])
+            if (not keep and a==b and right["start"]-left["end"]>.22
+                    and left["quality"]>right["quality"]+.2 and left["confidence"]>.8):
+                # Preserve the better first take. Don't also drop it in the restart detector.
+                cuts.append((right["start"],right["end"],"lower-quality repeated take"))
+                reasons.append("Second identical take was less clear on camera.")
+                keep=True
+    for s in sections:
+        if s["quality"]<.32:
+            flags.append([s["start"],"Check focus, framing or gaze. Consider a cutaway."])
+        if re.search(r"\b(i mean|let me (restart|repeat)|scratch that|sorry|sorry again|फिर से)\b",s["text"],re.I):
+            flags.append([s["start"],"Possible self-correction. Check before removing."])
+    hooks = sorted(sections,key=lambda s:-s["score"])
+    if best and len(audio)/FPS > seconds and hooks:
+        options = [s for s in hooks if s["start"]<=len(audio)/FPS-.72*seconds]
+        if options:
+            start = max(0,options[0]["start"]-.14)
+            cuts.append((0,start,"selected opening"))
+            reasons.append(f"Start on a strong sentence near {start:.2f}s. Keep subsequent dialogue in order.")
+    if tight:
+        words = [w for s in transcript["segments"] for w in s.get("words",[])]
+        for i,w in enumerate(words[1:-1],1):
+            if (key(w) in FILLERS and w.get("probability",0)>.7 and
+                    w["start"]-words[i-1]["end"]>.12 and words[i+1]["start"]-w["end"]>.12):
+                cuts.append((w["start"]-.04,w["end"]+.04,"isolated hesitation"))
+                reasons.append("Isolated hesitation at %.2fs" % w["start"])
+    spans,words,changes,review = plan(audio,transcript,seconds,cuts,keep)
+    # Keep contextual advice separate from automatic changes.
+    endtext = "".join(w["word"] for w in words[-14:])
+    if not tokens(endtext)&CTA:
+        reasons.append("Consider ending on a specific takeaway or a short invitation.")
+    review.extend(flags)
+    return spans,words,changes,review,dict(hook_options=hooks[:3],notes=reasons)
+
+
+def preferences(style,pace):
+    if pace=="learned":
+        path = PREFS/"favorites.json"
+        if not path.exists():
+            raise SystemExit("Save a favorite edit in the dashboard first.")
+        likes = json.loads(path.read_text(encoding="utf-8"))
+        for k in ("shot","punch","title_interval","words","caption_y","font"):
+            value = float(np.average([s[k] for s in likes],weights=range(1,len(likes)+1)))
+            style[k] = round(value) if k in ("font","words") else round(value,3)
+        for k in ("accent","transition","typeface"):
+            if k in likes[-1]:
+                style[k]=likes[-1][k]
+    else:
+        style["shot"] = round(max(.85,style["shot"]*SPEED[pace]),2)
+        style["title_interval"] *= SPEED[pace]
+        style["punch"] = min(.14,style["punch"]/SPEED[pace])
+    return style
+
+
+def favorite(report):
+    data = json.loads(Path(report).read_text(encoding="utf-8"))
+    path = PREFS/"favorites.json"
+    likes = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    likes.append({k:v for k,v in data["style"].items() if k in (
+        "shot","punch","title_interval","words","caption_y","font","transition","accent","typeface")})
+    PREFS.mkdir(exist_ok=True)
+    path.write_text(json.dumps(likes[-12:],indent=2),encoding="utf-8")
+
+
+def arrange(words,spans,style,observations,music_beats,graphics=True):
+    groups = phrases(words,style["words"])
+    frames = [i for a,b in spans for i in range(a,b)]
+    total = len(frames)
+    joins = np.cumsum([b-a for a,b in spans])[:-1].tolist()
+    events, headings, lines, callouts = [], [], [], []
+    interval = round(FPS*style["shot"])
+    last = -interval
+    for n,g in enumerate(groups):
+        t = g[0]["start"]
+        if t>=total:
+            continue
+        text = "".join(w["word"] for w in g).strip()
+        sample = min(observations,key=lambda x:abs(x["t"]-frames[t]/FPS),default={})
+        # Choose the nearest safe lane to the learned baseline.
+        face_y = sample.get("face_bottom",.45)
+        hands = sample.get("hands",[])
+        lanes = [style["caption_y"],.735,.59,.51,.21]
+        def cost(y):
+            return (abs(y-style["caption_y"])+4*(face_y-.36<y<face_y+.075)
+                    +sum(1 for x,hy in hands if .09<x<.91 and abs(hy-y)<.11))
+        y = min(lanes,key=cost)
+        emphasis = bool(tokens(text)&HOOK or re.search(r"\d|[!?]",text))
+        lines.append(dict(frame=t,text=text,y=round(y,3),emphasis=emphasis,
+                          end=g[-1]["end"],words=g,source_frame=frames[t]))
+        candidates = [w["word"].strip().strip(",.!?;:।") for w in g]
+        candidates = [w for w in candidates if 3<=len(w)<=14 and w.casefold() not in COMMON]
+        percent = re.search(r"(?<!\d)(100|[1-9]?\d)\s*%",text)
+        if graphics and not percent and total-t>=18 and candidates and (not headings or t-headings[-1]["frame"]>=style["title_interval"]*FPS):
+            headings.append(dict(frame=t,word=max(candidates,key=len).upper(),
+                                 reason="opening keyword" if not headings else "new thought"))
+        elif graphics and total-t>=22 and (not callouts or t-callouts[-1]["frame"]>105):
+            if (percent or (hands and min(p[1] for p in hands)<.62)) and all(abs(t-h["frame"])>=42 for h in headings):
+                callouts.append(dict(frame=t,percent=int(percent[1]) if percent else None,
+                                     anchor=hands[0] if hands else [.78,.43]))
+        anchor = next((j for j in joins if abs(j-t)<9),None)
+        if anchor is None and (t-last<interval*(.8 if emphasis else 1.18) or t<interval):
+            continue
+        center = anchor if anchor is not None else t
+        beat = min(music_beats,key=lambda m:abs(m-center),default=center)
+        if abs(beat-center)<=4 and anchor is None:
+            center=beat
+        if not (7<center<total-8 and center-last>=max(15,interval*.53)):
+            continue
+        kind = style["transition"] if anchor is not None else ("rack" if emphasis else "push")
+        events.append(dict(frame=center,kind=kind,reason="join" if anchor is not None else
+                           ("musical accent" if center in music_beats else "phrase emphasis")))
+        last=center
+    for j in joins:
+        if 8<j<total-8 and all(abs(e["frame"]-j)>max(16,.65*interval) for e in events):
+            events.append(dict(frame=j,kind="match",reason="preserve natural jump"))
+    return dict(frames=total,spans=spans,events=sorted(events,key=lambda e:e["frame"]),
+                captions=lines,titles=headings,callouts=callouts,cutaways=[],music_beats=music_beats)

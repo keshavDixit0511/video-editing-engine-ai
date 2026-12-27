@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reels Studio</title>
+<script src="gsap.min.js"></script>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#100e1b; color:#fff9ee; font-family:"Segoe UI",sans-serif }
+#main { width:1080px; height:1920px; position:relative; overflow:hidden;
+  background:radial-gradient(ellipse at 28% 85%, #421b40 0%, transparent 55%),
+             linear-gradient(147deg,#101623,#171125 60%,#210e25) }
+header,footer { position:absolute; left:96px; right:96px; display:flex; align-items:center; gap:24px;
+  font: bold 30px Consolas, monospace; letter-spacing:5px }
+header { top:164px }
+footer { bottom:210px }
+#mark { display:flex; align-items:center; gap:5px; transform:skew(-14deg) }
+#mark i { background:#ff8769; width:12px; height:34px; border-radius:4px }
+#mark i:nth-child(2) { height:58px }
+#cover { position:absolute; top:356px; left:96px; width:860px; height:650px }
+.line { position:absolute; inset:0; display:flex; align-items:center; font-size:154px; font-weight:800;
+  line-height:1.06; letter-spacing:-.045em; overflow-wrap:anywhere; opacity:0 }
+em { font-family:Georgia,serif; color:#ff997c; font-weight:normal }
+svg { position:absolute; top:885px; left:-180px; width:1440px; height:730px; overflow:visible }
+#track { flex:1; background:#ffffff33; height:5px }
+#progress { background:#ff9378; height:100%; transform-origin:left }
+#length { color:#ffb098; letter-spacing:2px }
+</style>
+</head>
+<body>
+<div id="main" data-composition-id="main" data-start="0" data-duration="__DURATION__" data-width="1080" data-height="1920">
+  <header><div id="mark"><i></i><i></i><i></i></div>REELS STUDIO</header>
+  <svg viewBox="0 0 1440 730">
+    <defs>
+      <linearGradient id="silk" x1="0" y1="0" x2="1" y2=".3">
+        <stop stop-color="#ac83ff"/><stop offset=".34" stop-color="#ffa797"/>
+        <stop offset=".57" stop-color="#ff505f"/><stop offset=".8" stop-color="#ffbc83"/>
+        <stop offset="1" stop-color="#ff7785"/>
+      </linearGradient>
+    </defs>
+    <g id="wave" stroke="url(#silk)" fill="none" stroke-width="3.5"></g>
+  </svg>
+  <div id="cover">__CAPTIONS__</div>
+  <footer><div id="track"><div id="progress"></div></div><span id="length">__TIME__</span></footer>
+</div>
+<script>
+const duration = __DURATION__;
+const tl = gsap.timeline({paused:true});
+const wave = document.querySelector("#wave");
+for (let i=0; i<74; i++) {
+  const p = document.createElementNS("http://www.w3.org/2000/svg","path");
+  const u = i/73;
+  p.setAttribute("d", "M -80 "+(310+240*u)+" C 320 "+(990-1040*u)+" 425 "+(-395+1170*u)+" 760 "+(306+64*u)+" S 1130 "+(880-1000*u)+" 1520 "+(200+240*u));
+  wave.appendChild(p);
+  const cycles = Math.ceil(duration/1.85);
+  tl.to(p, {y:Math.sin(u*5.6)*65, duration:duration/cycles, ease:"sine.inOut",
+     repeat:cycles-1,yoyo:true},0);
+}
+tl.fromTo("#progress",{scaleX:0},{scaleX:1,duration,ease:"none"},0);
+tl.fromTo("#wave",{x:-70},{x:70,duration,ease:"sine.inOut"},0);
+const lines = [...document.querySelectorAll(".line")];
+lines.forEach((line,i)=>{
+  let size=154;
+  while (line.firstElementChild.offsetHeight>634 && size>32) line.style.fontSize=(size-=4)+"px";
+  const t = i===0 ? 0 : +line.dataset.at;
+  const end = i+1<lines.length ? +lines[i+1].dataset.at : duration;
+  const speed = Math.min(.32,(end-t)*.35);
+  tl.fromTo(line,{opacity:i===0 ? .6 : 0,y:45},{opacity:1,y:0,duration:speed,ease:"power3.out"},t);
+  if (i+1<lines.length) tl.to(line,{opacity:0,y:-26,duration:speed*.6},end-speed*.6);
+});
+window.__timelines = {main:tl};
+</script>
+</body>
+</html>
+

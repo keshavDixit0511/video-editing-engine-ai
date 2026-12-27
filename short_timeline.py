@@ -1,0 +1,155 @@
+"""Speech edits share one 30 fps clock for pictures, captions and audio."""
+import math
+import re
+import wave
+
+import numpy as np
+
+FPS = 30
+RATE = 48000
+STEP = RATE // FPS
+
+
+def read_audio(path):
+    with wave.open(str(path), "rb") as wav:
+        assert wav.getframerate() == RATE and wav.getnchannels() == 1
+        data = np.frombuffer(wav.readframes(wav.getnframes()), "<i2")
+    return data[:len(data)//STEP*STEP].reshape(-1, STEP)
+
+
+def audio_edit(path, audio, spans):
+    with wave.open(str(path), "wb") as out:
+        out.setparams((1, 2, RATE, 0, "NONE", ""))
+        fade = np.linspace(0, 1, 240)
+        for a, b in spans:
+            piece = audio[a:b].copy().ravel()
+            piece[:240] = piece[:240]*fade
+            piece[-240:] = piece[-240:]*fade[::-1]
+            out.writeframes(piece.tobytes())
+
+
+def key(word):
+    return re.sub(r"[^\w]", "", word["word"].casefold())
+
+
+def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
+    n = len(audio)
+    if n < 9:
+        raise SystemExit("This take is too short.")
+    level = 10*np.log10(np.mean(audio.astype("float32")**2, axis=1)+1) - 90.31
+    quiet = level < np.clip(np.percentile(level, 15)+7, -48, -33)
+    words = [dict(w) for seg in transcript["segments"] for w in seg.get("words", [])
+             if w["word"].strip() and w["start"] < n/FPS]
+    if not words or np.all(quiet):
+        raise SystemExit("No clear speech detected. Check the audio or try --language en or hi.")
+    keep = np.ones(n, dtype=bool)
+    changes, review = [], []
+
+    def remove(a, b, why):
+        a, b = max(0, int(a)), min(n, int(b))
+        if a < b:
+            keep[a:b] = False
+            changes.append([round(a/FPS, 3), round(b/FPS, 3), why])
+
+    # Keep a little room for breaths. A low-energy interval inside a
+    # high-confidence spoken word shouldn't cut a quiet syllable in half.
+    edges = np.flatnonzero(np.diff(np.r_[False, quiet, False])).reshape(-1, 2)
+    for a, b in edges:
+        if a == 0:
+            remove(0, b-4, "opening silence")
+        elif b == n:
+            remove(a+7, n, "closing silence")
+        elif b-a >= 23:
+            if any(w["start"]*FPS >= a+3 and w["end"]*FPS <= b-3
+                   and w.get("probability", 1) > .65 for w in words):
+                review.append([round(a/FPS, 2), "quiet speech or pause"])
+            else:
+                remove(a+5, b-5, "pause")
+
+    keys = list(map(key, words))
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w.get("probability", 1) < .48 or keys[i] in {"um", "uh", "umm", "oops", "sorry", "retake"}:
+            review.append([round(w["start"], 2), "check wording: " + w["word"].strip()])
+        repeat = next((k for k in range(min(12,(len(words)-i)//2), 1,-1)
+                       if keys[i:i+k] == keys[i+k:i+2*k] and all(keys[i:i+k])), 0)
+        if repeat:
+            second = words[i+repeat]["start"]
+            boundary = words[i+repeat-1]
+            phrase = "".join(x["word"] for x in words[i:i+repeat]).strip()
+            review.append([round(w["start"], 2), "possible repeated take: " + phrase])
+            # Only delete an exact immediate restart, separated by real silence.
+            if (not keep_repeats and repeat >= 3 and len(set(keys[i:i+repeat])) >= 3
+                    and second - boundary["end"] >= .22 and second-w["start"] < 9
+                    and quiet[int(boundary["end"]*FPS):int(second*FPS)].sum() >= 5
+                    and min(x.get("probability", 1) for x in words[i:i+2*repeat]) > .55):
+                remove(round(w["start"]*FPS), round(second*FPS)-2, "exact restart: "+phrase)
+            i += repeat
+        else:
+            i += 1
+    for start, end, *detail in manual:
+        remove(round(start*FPS), round(end*FPS), detail[0] if detail else "manual")
+
+    # Pick an ending at a sentence break or gap near the requested limit.
+    track = np.r_[0, np.cumsum(keep)]
+    limit = round(seconds*FPS)
+    if track[-1] > limit:
+        endings, breaks = [], []
+        for j, w in enumerate(words):
+            end = min(n, math.ceil(w["end"]*FPS))
+            if 0 < track[end] <= limit:
+                endings.append(end)
+                if (w["word"].endswith((".", "!", "?", "।")) or
+                        (j+1 < len(words) and words[j+1]["start"]-w["end"] > .38)):
+                    breaks.append(end)
+        if not endings:
+            raise SystemExit("No full words fit. Choose a later --start or a longer --seconds.")
+        end = breaks[-1] if breaks and track[breaks[-1]] > limit*.62 else endings[-1]
+        stop = min(n, end+min(3, limit-int(track[end])))
+        remove(stop, n, "duration limit")
+    spans = np.flatnonzero(np.diff(np.r_[False, keep, False])).reshape(-1,2).tolist()
+    for a,b in spans:
+        if b-a < 3:
+            remove(a,b,"tiny fragment")
+    spans = np.flatnonzero(np.diff(np.r_[False,keep,False])).reshape(-1,2).tolist()
+    track = np.r_[0,np.cumsum(keep)]
+    final = []
+    for w in words:
+        a = max(0, min(n-1, round(w["start"]*FPS)))
+        b = min(n,max(a+1,round(w["end"]*FPS)))
+        # Whisper can include the preceding silence in a word timestamp.
+        voiced = np.flatnonzero(~quiet[a:b] & keep[a:b])
+        if len(voiced) and voiced[0] >= 4:
+            a += int(voiced[0])
+        if track[b]-track[a] < 1:
+            continue
+        start, end = int(track[a]), int(track[b])
+        if final and start <= final[-1]["start"]:
+            final[-1]["word"] += w["word"]
+            final[-1]["end"] = max(final[-1]["end"],end)
+        else:
+            final.append(dict(word=w["word"], start=start, end=end,
+                              segment=int(np.searchsorted([y for x,y in spans],a,side="right"))))
+    if not final or track[-1] < 8:
+        raise SystemExit("Too little usable speech. Check the take and selected time range.")
+    if (np.abs(audio.astype(np.int32)) >= 32760).mean() > .0003:
+        review.append([0, "audio may be clipped"])
+    return spans, final, changes, review
+
+
+def phrases(words, count):
+    groups, group = [], []
+    for i,w in enumerate(words):
+        text = "".join(x["word"] for x in group) + w["word"]
+        if group and (len(text.strip()) > 21 or w["start"]-group[-1]["end"] > 11
+                      or w["segment"] != group[-1]["segment"]):
+            groups.append(group)
+            group = []
+        group.append(w)
+        if len(group) >= count or w["word"].endswith((".", "?", "!", "।")):
+            groups.append(group)
+            group = []
+    if group:
+        groups.append(group)
+    return groups

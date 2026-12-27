@@ -1,0 +1,13 @@
+node_modules/
+.venv/
+.cache/
+.work/
+__pycache__/
+export/
+raw videos/
+style reference/
+.studio/
+B-roll/
+Music/
+Brand assets/
+Sound effects/
