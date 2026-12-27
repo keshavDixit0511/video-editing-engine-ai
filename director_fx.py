@@ -31,17 +31,21 @@ def cutaways(folder,decision,work):
             tags=tokens(p.stem.replace("_"," "))-COMMON
             tags={x for x in tags if len(x)>=3 or x in {"ai","vr","3d"}}
             literal=bool(tokens(line["text"])&tags)
-            score=scores[p.name][i]
+            sample=scores[p.name][i]
+            score=sample["score"] if isinstance(sample,dict) else sample
+            index=sample["index"] if isinstance(sample,dict) else 0
             if not literal and score<.254:
                 continue
-            picks.append((score+.14*literal,frame,p.name,literal))
+            picks.append((score+.14*literal,frame,p.name,literal,index))
     accepted=[]
-    for value,t,name,literal in sorted(picks,reverse=True):
+    for value,t,name,literal,index in sorted(picks,reverse=True):
         if any(abs(t-x["frame"])<160 or x["asset"]==name for x in accepted):
             continue
-        end=min(t+62,decision["frames"]-6)
+        # Return to the speaker at a phrase boundary whenever practical.
+        boundaries=[line["frame"] for line in captions if 34<=line["frame"]-t<=74]
+        end=min(min(boundaries,key=lambda f:abs(f-t-55),default=t+55),decision["frames"]-6)
         accepted.append(dict(frame=t,end=end,asset=name,reason="keyword" if literal else "visual match",
-                         score=round(value-.14*literal,3)))
+                         placement="auto",match_frame=index,score=round(value-.14*literal,3)))
     return sorted(accepted,key=lambda x:x["frame"])
 
 
@@ -72,12 +76,51 @@ def interpolate(samples,frame):
     return (p*(1-scale)+np.array(q)*scale).tolist()
 
 
+def fit_box(iw,ih,width,height):
+    scale=min(width/iw,height/ih)
+    return max(1,round(iw*scale)),max(1,round(ih*scale))
+
+
+def framed(frame,pic,progress,amount,hue,look):
+    """Show every pixel on a softened backdrop with a restrained animated mat."""
+    h,w=frame.shape[:2]
+    ih,iw=pic.shape[:2]
+    # Derive the background palette from the insert itself. Blur on a small canvas.
+    backdrop=cv2.GaussianBlur(cv2.resize(pic[:,:,:3],(54,96)),(31,31),0)
+    tone=np.full_like(backdrop,(25,19,14))
+    layer=cv2.resize(cv2.addWeighted(backdrop,.38,tone,.72,0),(w,h))
+    pw,ph=fit_box(iw,ih,int(w*.82),int(h*.49))
+    x=(w-pw)//2
+    y=int(h*.385-ph/2+(1-amount)*120)
+    if look=="editorial":
+        cv2.rectangle(layer,(x-14,y-14),(x+pw+13,y+13),(228,239,246),-1)
+    elif look=="impact":
+        cv2.rectangle(layer,(x+19,y+19),(x+pw+19,y+ph+19),hue,-1)
+    image=cv2.resize(pic,(pw,ph),interpolation=cv2.INTER_AREA if pw<iw else cv2.INTER_LINEAR)
+    dest=layer[y:y+ph,x:x+pw]
+    if image.shape[2]==4:
+        a=image[:,:,3:4].astype(np.float32)/255
+        dest[:]=image[:,:,:3]*a+dest*(1-a)
+    else:
+        dest[:]=image
+    if look!="clean":
+        # Focus brackets draw on as the picture settles, then hold.
+        length=int(min(75,pw*.14,ph*.14)*min(1,progress*5))
+        for sx,sy in ((1,1),(-1,-1)):
+            ax=x-34 if sx==1 else x+pw+34
+            ay=y-34 if sy==1 else y+ph+34
+            cv2.polylines(layer,[np.int32([[ax+sx*length,ay],[ax,ay],[ax,ay+sy*length]])],
+                          False,hue,6,cv2.LINE_AA)
+    return layer
+
+
 class Effects:
     def __init__(self, decision,folder,style,samples):
         self.plan,self.folder,self.samples=decision,folder,samples
         self.cap=self.asset=self.picture=None
         self.outgoing=None
         self.count=0
+        self.look=style.get("look","clean")
         self.hue=tuple(reversed(style["accent"]))
         self.table=None
         grade=decision.get("grade")
@@ -98,53 +141,57 @@ class Effects:
 
     def insert(self,frame,shot,i):
         asset=self.folder/shot["asset"]
-        if asset!=self.asset:
-            self.close()
-            self.asset=asset
-            self.cap=None
-            if asset.suffix.lower() in IMAGES:
-                self.picture=cv2.imread(str(asset))
-            else:
-                self.cap=cv2.VideoCapture(str(asset))
-                self.picture=None
-                self.pos=-1
         elapsed=i-shot["frame"]
         length=shot["end"]-shot["frame"]
-        progress=elapsed/length
-        if self.cap:
-            # Speed ramp on silent cutaway footage only. Dialogue never changes speed.
-            fps=self.cap.get(cv2.CAP_PROP_FPS) or 30
-            target=int((progress+.065*np.sin(2*np.pi*progress))*length*fps/30)
+        progress=elapsed/max(1,length-1)
+        if elapsed==0 or asset!=self.asset:
+            self.close()
+            self.asset=asset
+            self.cap=self.picture=None
+            if asset.suffix.lower() in IMAGES:
+                self.picture=cv2.imread(str(asset),cv2.IMREAD_UNCHANGED)
+                if self.picture is not None:
+                    if self.picture.dtype==np.uint16:
+                        self.picture=np.uint8(self.picture/257)
+                    if self.picture.ndim==2:
+                        self.picture=cv2.cvtColor(self.picture,cv2.COLOR_GRAY2BGR)
+            else:
+                self.cap=cv2.VideoCapture(str(asset),cv2.CAP_FFMPEG)
+                self.fps=self.cap.get(cv2.CAP_PROP_FPS) or 30
+                self.pos=-1
+                self.exhausted=False
+                # Place the winning visual sample near the middle of the insert.
+                count=int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                need=round(length*self.fps/30)
+                first=max(0,min(count-need,shot.get("match_frame",0)-need//2))
+                if first:
+                    self.cap.set(cv2.CAP_PROP_POS_FRAMES,first)
+        if self.cap and not self.exhausted:
+            target=round(elapsed*self.fps/30)
             while self.pos<target:
                 ok,f=self.cap.read()
                 self.pos+=1
                 if not ok:
+                    self.exhausted=True
                     break
                 self.picture=f
         if self.picture is None:
-            return
+            raise SystemExit(f"Cannot decode B-roll {asset.name}. Replace it or remove the insert.")
         pic=self.picture
         h,w=frame.shape[:2]
-        amount=min(1,(elapsed+1)/7,(length-elapsed)/7)
+        amount=min(1,(elapsed+1)/8,(length-elapsed)/7)
         amount=1-(1-amount)**3
         ih,iw=pic.shape[:2]
-        if iw/ih>.83:
-            # Pop a wide screen forward with a gentle perspective tilt, preserving the edges.
-            layer=cv2.GaussianBlur(cv2.resize(frame,(90,160)),(13,13),0)
-            layer=cv2.resize(layer,(w,h))*.43
-            width=w*(.78+.12*amount)
-            height=min(h*.6,width*ih/iw)
-            x=(w-width)/2
-            y=h*.42-height/2
-            d=height*.09*(1-progress)
-            pts=np.float32([[x,y+d],[w-x,y],[w-x,y+height],[x,y+height-d]])
-            transform=cv2.getPerspectiveTransform(np.float32([[0,0],[iw,0],[iw,ih],[0,ih]]),pts)
-            overlay=cv2.warpPerspective(pic,transform,(w,h))
-            cv2.fillConvexPoly(layer,pts.astype(np.int32),0)
-            overlay=cv2.add(overlay,np.uint8(layer))
+        mode=shot.get("placement","auto")
+        if mode=="frame" or (mode=="auto" and (not .48<=iw/ih<=.68 or pic.shape[2]==4)):
+            overlay=framed(frame,pic,progress,amount,self.hue,self.look)
         else:
-            scale=max(w/iw,h/ih)*(1+.06*progress)
-            overlay=cv2.warpAffine(pic,np.float32([[scale,0,(w-iw*scale)/2],[0,scale,(h-ih*scale)/2]]),(w,h))
+            scale=max(w/iw,h/ih)
+            overlay=cv2.warpAffine(pic,np.float32([[scale,0,(w-iw*scale)/2],[0,scale,(h-ih*scale)/2]]),
+                                   (w,h),borderMode=cv2.BORDER_REPLICATE)
+            if overlay.shape[2]==4:
+                a=overlay[:,:,3:4].astype(np.float32)/255
+                overlay=np.uint8(overlay[:,:,:3]*a+frame*(1-a))
         cv2.addWeighted(frame,1-amount,overlay,amount,0,dst=frame)
         self.count+=1
 
@@ -193,9 +240,11 @@ class Effects:
                 cv2.line(frame,(x,0),(x-180,1920),self.hue,32,cv2.LINE_AA)
             if age>=6:
                 self.outgoing=None
+        # Keep a fixed alternative brand position for the whole reel if a title occupies the top.
         if self.logo is not None:
             h,w=self.logo.shape[:2]
-            dest=frame[172:172+h,74:74+w]
+            top=1560 if any(t.get("end",t["frame"]+40)>t["frame"] for t in self.plan.get("titles",[])) else 172
+            dest=frame[top:top+h,74:74+w]
             alpha=self.logo[:,:,3:4]/255 if self.logo.shape[2]==4 else 1
             dest[:]=self.logo[:,:,:3]*alpha+dest*(1-alpha)
         return frame

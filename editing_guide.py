@@ -16,21 +16,27 @@ STEPS = [
     ("Set your first cut", "Pace  /  Language  /  Max length",
      "Try balanced, auto and 30 seconds. Keep Start at 0. For a long recording, check Find opening. Select Trim fillers to remove clear isolated hesitations.",
      "Leave Hide titles unchecked for words behind you. Choose No music to hear your voice alone."),
+    ("Choose the graphics", "Look   /   Name | Role",
+     "Auto follows your references. Editorial uses serif headlines, impact uses bold capitals and clean keeps the picture simple.",
+     "Try a name and role separated by a vertical bar. Studio adds the speaker graphic when a clear space opens up."),
     ("Review proposed cuts", "1   Build plan",
      "Click Build plan and wait for Edit Review. Check raw points to moments in your original recording. Cut raw shows what the editor removed.",
      "To skip seconds 8 to 11, enter 8-11 in Remove (s). Then build again. Do this before editing individual captions."),
     ("Correct the details", "Edit Review",
      "Double-click a Caption row and type the correct words. Double-click a Transition to choose push, whip, wipe, rack, match or none.",
      "Go straight to Preview after these changes. Building a new plan replaces the manual changes."),
+    ("Place a picture", "+ Insert   /   Save plan",
+     "Select a caption and click + Insert. Browse for a picture or video and choose its length. Frame keeps all edges. Fill crops to portrait.",
+     "Click Apply insert. Double-click a B-roll row to adjust it or remove it. Double-click Headline to change the word behind you. Save plan keeps your changes."),
     ("Watch the draft", "2   Preview   /   Play video",
      "Click Preview, wait until the draft is saved, then click Play video. Listen for chopped words and check that captions and large titles are easy to read.",
-     "You can correct a caption or transition and preview again. The draft is 540 × 960."),
+     "Check the Cover too. You can change Look and preview again without rebuilding the plan."),
     ("Save the finished short", "3   Export 1080p   /   Open exports",
      "Click Export 1080p. When it finishes, click Open exports at the top right. Play the newest render MP4 to check the final video.",
      "Studio automatically adds a copy and its style settings to style reference / Studio edits. The next plan can use them. Nothing is posted online."),
 ]
 PRACTICE = ("Try the sample first", "Load edit   /   Play video",
-            "Click Load edit at the top right. In export, select Studio-Example.edit.json. Click Play video to see the finished example.",
+            "Click Load edit at the top right. In export, select Auto-Mix-Showcase.edit.json. Click Play video to see the finished example.",
             "Try changing a caption and click Preview. To switch to your footage, select Take and Style, then click Build plan.")
 
 
@@ -53,7 +59,7 @@ class Guide:
         self.body = label(11, "#f1f5f9")
         self.note = label(10, "#b9c9da")
         self.image = None
-        contact = ROOT/"export"/"Studio-Example.review.jpg"
+        contact = ROOT/"export"/"Auto-Mix-Showcase.review.jpg"
         if contact.is_file():
             with Image.open(contact) as im:
                 im.thumbnail((325, 96))
@@ -85,7 +91,7 @@ class Guide:
         self.back.configure(state="normal" if index>0 else "disabled")
         self.sample.configure(state="disabled" if index<0 else "normal")
         self.next.configure(text="Start" if index<0 else "Done" if index==len(STEPS)-1 else "Next")
-        self.preview.configure(image=self.image if self.image and index in (-1,5) else "")
+        self.preview.configure(image=self.image if self.image and index in (-1,len(STEPS)-2) else "")
         self.w.update_idletasks()
         self.w.geometry(f"370x{self.w.winfo_reqheight()}")
 

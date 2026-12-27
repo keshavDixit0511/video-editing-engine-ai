@@ -132,15 +132,27 @@ def match(job):
                        for i in range(0,len(text),6)])
     scores={}
     for path,*_ in job["assets"]:
-        cap=cv2.VideoCapture(path)
-        count=cap.get(cv2.CAP_PROP_FRAME_COUNT)
-        if 1<count<1e7:
-            cap.set(cv2.CAP_PROP_POS_FRAMES,int(count*.35))
-        ok,frame=cap.read()
-        cap.release()
-        if ok:
-            v=infer(["a photo"],frame,"image_embeds")
-            scores[Path(path).name]=[round(float(x),4) for x in (vectors@v.T).ravel()]
+        samples=[]
+        if Path(path).suffix.lower() in {".jpg",".jpeg",".webp",".png"}:
+            # A still is not a movie. Some Windows capture backends hang on PNGs.
+            frame=cv2.imread(path)
+            if frame is not None:
+                samples.append((0,frame))
+        else:
+            cap=cv2.VideoCapture(path,cv2.CAP_FFMPEG)
+            count=cap.get(cv2.CAP_PROP_FRAME_COUNT)
+            for fraction in ([.16,.5,.84] if 1<count<1e7 else [0]):
+                index=int(count*fraction) if fraction else 0
+                if index and not cap.set(cv2.CAP_PROP_POS_FRAMES,index):
+                    continue
+                ok,frame=cap.read()
+                if ok:
+                    samples.append((index,cv2.resize(frame,(224,224),interpolation=cv2.INTER_AREA)))
+            cap.release()
+        if samples:
+            values=np.array([(vectors@infer(["a photo"],f,"image_embeds").T).ravel() for _,f in samples])
+            scores[Path(path).name]=[dict(score=round(float(values[j,i]),4),index=samples[j][0])
+                                     for i,j in enumerate(values.argmax(axis=0))]
     return scores
 
 

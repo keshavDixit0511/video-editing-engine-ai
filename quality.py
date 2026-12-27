@@ -64,21 +64,54 @@ def verify(target,plan,preview,probe):
         raise SystemExit("Export failed frame, audio or format checks.")
     test=subprocess.run(["ffmpeg","-nostdin","-hide_banner","-nostats","-xerror","-threads","3","-i",str(target),
         "-vf","scale=180:320,blackdetect=d=0.10:pix_th=0.075,freezedetect=n=-54dB:d=1.5",
-        "-af","volumedetect","-f","null","-"],stderr=subprocess.PIPE,check=True)
+        "-af","ebur128=peak=true:framelog=verbose,volumedetect","-f","null","-"],stderr=subprocess.PIPE,check=True)
     log=test.stderr.decode(errors="replace")
     levels=re.findall(r"max_volume: ([-\d.]+) dB",log)
     if not levels or float(levels[-1])<-55:
         raise SystemExit("Export is silent or too quiet. Check the microphone.")
     issues=[]
-    if float(levels[-1])>=-.1:
+    loud=re.findall(r"\bI:\s+([-\d.]+) LUFS",log)
+    peaks=re.findall(r"Peak:\s+([-\d.]+) dBFS",log)
+    if loud and not -20<=float(loud[-1])<=-12:
+        issues.append("Speech mix outside the -20 to -12 LUFS review range.")
+    if float(levels[-1])>=-.1 or (peaks and float(peaks[-1])>-.5):
         issues.append("Check audio peaks.")
     for label,t in re.findall(r"(black_start|freeze_start):\s*([\d.]+)",log):
         issues.append(f"{label} at {t}s")
     for line in plan["captions"]:
-        if not .14<=line["y"]<=.76 or line["end"]-line["frame"]<4:
+        length=line["end"]-line["frame"]
+        if (not .14<=line.get("render_y",line["y"])<=.76 or length<4 or
+                len(line["text"].split())*30>max(length+4,8)*5.5):
             issues.append(f"Caption position or speed at {line['frame']/30:.2f}s")
+    for shot in plan["cutaways"]:
+        if shot["end"]-shot["frame"]<15:
+            issues.append(f"Very short insert near {shot['frame']/30:.2f}s. Check readability.")
     return dict(video=[v["width"],v["height"]],duration_difference_ms=round(skew*1000,1),
+                integrated_lufs=float(loud[-1]) if loud else None,true_peak_dbtp=float(peaks[-1]) if peaks else None,
                 peak_dbfs=float(levels[-1]),issues=issues,full_decode=True)
+
+
+def cover_frame(plan,samples):
+    """Prefer a sharp, face-on moment with settled type. Avoid cuts and graphic entrances."""
+    source=[i for a,b in plan["spans"] for i in range(a,b)]
+    def score(i):
+        sample=min(samples,key=lambda s:abs(s["t"]*30-source[i]),default={})
+        good_title=any(t["frame"]+9<=i<t["end"]-7 for t in plan["titles"])
+        caption=any(c["frame"]+4<=i<c["end"] for c in plan["captions"])
+        insert=any(c["frame"]<=i<c["end"] for c in plan["cutaways"])
+        moving=any(abs(e["frame"]-i)<8 and e["kind"] not in ("match","none") for e in plan["events"])
+        return (sample.get("quality",0)+.6*sample.get("face",False)+.8*good_title+.25*caption
+                -2*insert-2*moving-.35*sample.get("turn",False)+min(sample.get("sharp",0)/1200,.2))
+    return max(range(min(6,len(source)-1),len(source),4),key=score)
+
+
+def cover(work,frame):
+    out=work/"cover.jpg"
+    subprocess.run(["ffmpeg","-v","error","-nostdin","-ss",f"{frame/30:.6f}","-i",str(work/"short.mp4"),
+                    "-frames:v","1","-q:v","2","-update","1",str(out)],check=True)
+    if not out.is_file():
+        raise SystemExit("Could not extract the cover frame.")
+    return out
 
 
 def contact(work,seconds):

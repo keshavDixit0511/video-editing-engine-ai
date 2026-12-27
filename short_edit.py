@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import subprocess
 from reference_library import SAVED
+from art_direction import LOOKS
 
 ROOT = Path(__file__).resolve().parent
 EXTENSIONS = {".mp4",".mov",".webm",".mkv",".avi",".m4v",".mts"}
@@ -25,6 +26,9 @@ def arguments(commands):
     p.add_argument("--plan-only",action="store_true",help="export decisions without rendering")
     p.add_argument("--plan",type=Path,help="render from a saved plan with editable cues")
     p.add_argument("--preview",action="store_true",help="540p preview with contact sheet")
+    p.add_argument("--look",choices=LOOKS,help="type, motion and framing treatment")
+    p.add_argument("--speaker",help="optional lower third, e.g. \"Name | Role\"")
+    p.add_argument("--no-archive",action="store_true",help="keep this export out of Studio edits")
     p.add_argument("--best",action="store_true",help="start on a highly ranked hook for a long take")
     p.add_argument("--tight",action="store_true",help="remove confident isolated hesitations")
     p.add_argument("--hint",default="",help="names or terms to help speech recognition")
@@ -71,17 +75,22 @@ def edit(args, work, recognize):
         args.start=recipe["start"]
         args.seconds=recipe["seconds"]
         args.broll=Path(recipe["broll"])
+    else:
+        args.look=args.look or "auto"
+        args.speaker=args.speaker or ""
     raw = videos("raw videos")
     take = args.take or (raw[0] if raw else None)
     if not take or not take.is_file():
         raise SystemExit("Put your talking-head video with sound in 'raw videos' first.")
     take = take.resolve()
     pool = list(args.ref or [])
-    if len(pool)<2:
+    if not args.plan and not args.style and len(pool)<2:
         pool += videos("style reference")+videos(Path("style reference")/SAVED)
     refs = list(dict.fromkeys(p.resolve() for p in pool if p.is_file() and p.resolve()!=take))
     if not args.plan and not args.style and len(refs)<2:
-        raise SystemExit("Add two or more different videos to 'style reference'. Studio will choose a mix.")
+        if args.look=="auto" or args.ref:
+            raise SystemExit("Add two or more videos to References, or clear Styles and choose a specific Look.")
+        refs=[]
     if not 1 <= args.seconds <= 180 or not math.isfinite(args.start) or args.start<0:
         raise SystemExit("Use --seconds 1 to 180 and a nonnegative --start.")
     cuts = []

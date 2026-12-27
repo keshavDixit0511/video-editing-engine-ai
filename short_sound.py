@@ -104,7 +104,11 @@ def mix(root,work,decision,music,level,clean,sfx):
             last += (target-last)*(.64 if target<last else .075)
             gain[i]=last*min(1,i/9,(frames-i)/24)
         norm=10**(level/20)/max(.002,float(np.sqrt(np.mean(bed**2))))
-        src += bed.reshape(frames,STEP)*(gain*norm)[:,None]
+        # Ramp at sample rate so the ducking envelope cannot click at frame edges.
+        ramp=np.linspace(0,1,STEP,endpoint=False,dtype=np.float32)
+        for i,chunk in enumerate(bed.reshape(frames,STEP)):
+            target=gain[i+1] if i+1<frames else 0
+            src[i] += chunk*norm*(gain[i]+(target-gain[i])*ramp)
     if sfx:
         custom=next((p for p in sorted((root/"Sound effects").glob("*")) if p.suffix.lower() in AUDIO),None)
         if custom:
@@ -117,7 +121,7 @@ def mix(root,work,decision,music,level,clean,sfx):
         if sound.size:
             sound=sound*(.044/max(.01,np.max(np.abs(sound))))
             for ev in decision["events"]:
-                if ev["kind"] in {"match","none"}:
+                if ev.get("covered") or ev["kind"] in {"match","none"}:
                     continue
                 a=max(0,ev["frame"]*STEP-len(sound)//2)
                 b=min(a+len(sound),len(voice))

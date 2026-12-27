@@ -3,6 +3,7 @@ import argparse
 import html
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent
+os.environ.setdefault("MPLCONFIGDIR",str(ROOT/".cache"/"mpl"))
 MODELS = ROOT / ".cache/whisper"
 HF = ["node", ROOT / "node_modules/hyperframes/bin/hyperframes.mjs"]
 DEMO = "One idea. One voice. Your next reel starts here."
@@ -212,7 +214,7 @@ def main():
             dest = out / (label + ext)
             path.rename(dest)
             print(dest)
-        if args.task=="edit" and not args.plan_only and not args.preview:
+        if args.task=="edit" and not args.plan_only and not args.preview and not args.no_archive:
             from reference_library import save_final
             try:
                 saved=save_final(args,out/(label+".mp4"),out/(label+".edit.json"),ROOT/"style reference")

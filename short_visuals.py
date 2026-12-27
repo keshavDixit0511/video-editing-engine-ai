@@ -1,5 +1,4 @@
 """Local, streaming portrait crop, transition and foreground compositing."""
-import math
 import subprocess
 from contextlib import ExitStack
 
@@ -10,6 +9,31 @@ from short_timeline import FPS
 from vision_setup import CACHE
 
 W,H = 1080,1920
+
+
+class EncodingError(RuntimeError):
+    pass
+
+
+def movement(events,spans,total,profile):
+    """Two stable framings. Ease into an emphasis, hold, then reset on a cut."""
+    positions=np.zeros(total,np.float32)
+    joins=set(np.cumsum([b-a for a,b in spans])[:-1])
+    strength=min(.14,profile["punch"])*{"clean":.55,"editorial":.86}.get(profile.get("look"),1)
+    pushes={e["frame"] for e in events if e["kind"]=="push"}
+    for t in sorted(joins|pushes):
+        start=float(positions[max(0,t-1)])
+        if t not in pushes:
+            positions[t:]=0
+            continue
+        target=strength if start<strength*.5 else 0
+        count=min(total-t,{"impact":8,"clean":21}.get(profile.get("look"),15))
+        if count<=0:
+            continue
+        u=np.arange(1,count+1)/count
+        positions[t:t+count]=start+(target-start)*u*u*(3-2*u)
+        positions[t+count:]=target
+    return positions
 
 
 def picture(mp, frame):
@@ -39,40 +63,37 @@ class Camera:
         if self.seen == 1 or jump:
             self.current = self.focus.copy()
 
-    def crop(self, frame, i, event, jump):
+    def crop(self, frame, i, event, jump, zoom=0):
         beat=event["frame"] if event else -99
         kind=event["kind"] if event else "none"
         if i%5 == 0 or jump:
             self.follow(frame,jump)
         self.current += (self.focus-self.current)*.13
         x,y,size = self.current
-        pace = self.profile["shot"]*FPS
-        zoom = self.profile["punch"] * (.5-.5*math.cos(math.pi*i/pace))
         distance = abs(i-beat)
-        power = max(0,1-distance/6)**2 if kind not in ("match","none") else 0
-        zoom += power*.065
+        power = max(0,1-distance/6)**2 if kind in ("rack","whip") else 0
         zoom *= np.clip((.45-size)/.16,.12,1)
-        scale = max(W/self.w,H/self.h)*(1+zoom)
+        # Overscan a whip so the camera travels within the recorded image.
+        scale = max(W/self.w,H/self.h)*(1+zoom+(.14*power if kind=="whip" else 0))
         dx = float(np.clip(W*.5-x*self.w*scale, W-self.w*scale,0))
         dy = float(np.clip(H*.34-y*self.h*scale, H-self.h*scale,0))
         if kind=="whip" and distance < 6:
-            dx += (1 if i<beat else -1)*power*W*.064
+            dx = float(np.clip(dx+(1 if i<beat else -1)*power*W*.064,W-self.w*scale,0))
         camera = np.float32([[scale,0,dx],[0,scale,dy]])
-        out = cv2.warpAffine(frame,camera,(W,H),flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_REFLECT_101)
+        out = cv2.warpAffine(frame,camera,(W,H),flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
         if power > .08:
             if kind=="whip":
                 out = cv2.blur(out,(1+2*int(24*power),1))
             else:
                 out = cv2.GaussianBlur(out,(0,0),.4+power*(5 if kind=="rack" else 3))
-            out = cv2.convertScaleAbs(out,alpha=1+power*.07,beta=power*6)
         return out, int((y-size*.73)*self.h*scale+dy)
 
-    def layer(self, frame, title, age, head):
+    def layer(self, frame, title, age, head, length=40, jump=False):
         # Smooth a low-resolution confidence map, then apply it only under the title.
         thumb = cv2.resize(frame,(288,512),interpolation=cv2.INTER_AREA)
         result = self.person.segment(picture(self.mp,thumb))
         alpha = result.confidence_masks[0].numpy_view().reshape(512,288).copy()
-        if self.mask is not None and age > 0:
+        if self.mask is not None and age > 0 and not jump:
             alpha = cv2.addWeighted(alpha,.78,self.mask,.22,0)
         self.mask = alpha
         if not .025 < alpha.mean() < .95:
@@ -80,23 +101,33 @@ class Camera:
             return
         self.mask_frames += 1
         entry = 1-(1-min(1,(age+1)/9))**3
-        opacity = min(1,(age+1)/4,(40-age)/7)
-        width = int(986*(.87+.13*entry+.015*age/40))
-        height = int(np.clip(width*title.shape[0]/title.shape[1],124,340))
+        opacity = min(1,(age+2)/3,(length-age)/6)
+        # Preserve the typeface proportions, including very short and very long keywords.
+        fit=min(946/title.shape[1],335/title.shape[0])
+        scale=fit*(.96+.04*entry)
+        width,height=max(1,round(title.shape[1]*scale)),max(1,round(title.shape[0]*scale))
         left = (W-width)//2
         rows = np.flatnonzero((alpha>.55).sum(axis=1)>10)
-        if not age or not hasattr(self,"hairline"):
+        if not age or jump or not hasattr(self,"hairline"):
             self.hairline = head
         if len(rows):
             edge = rows[0]*H/alpha.shape[0]
-            self.hairline = edge if not age else .82*self.hairline+.18*edge
-        top = int(np.clip(self.hairline-height*.72,96,465)+45*(1-entry)-10*age/40)
+            if not age or jump:
+                self.hairline=edge
+            elif abs(self.hairline-edge)>18:
+                self.hairline+=float(np.clip((edge-self.hairline)*.15,-4,4))
+        top = int(np.clip(self.hairline-height*.82,122,485)+48*(1-entry))
         shape = cv2.resize(title,(width,height),interpolation=cv2.INTER_LINEAR)
         matte = cv2.resize(alpha,(W,H))[top:top+height,left:left+width]
         bg = 1-np.clip((matte-.15)/.68,0,1)
         # When there is no headroom, omit an unreadable title. The full
         # foreground subtitle remains visible regardless of framing.
-        if (bg*shape).sum() < .68*shape.sum():
+        visible=(bg*shape).sum()/max(1,shape.sum())
+        if not age or jump or not hasattr(self,"hide"):
+            self.hide=visible<.66
+        elif visible<.56:
+            self.hide=True
+        if self.hide:
             self.misses += 1
             self.mask_frames -= 1
             return
@@ -114,7 +145,8 @@ def frames(work, source, start, dims, spans, groups, titles, style,decision,fx,e
     v = mp.tasks.vision
     w,h = dims
     total = sum(b-a for a,b in spans)
-    events=decision["events"]
+    events=[e for e in decision["events"] if not e.get("covered")]
+    zoom=movement(events,spans,total,style)
     beats=[e["frame"] for e in events]
     if preview:
         scale=min(1,960/h,1600/w)
@@ -127,7 +159,7 @@ def frames(work, source, start, dims, spans, groups, titles, style,decision,fx,e
     size="540x960" if preview else "1080x1920"
     codec=(["-c:v","h264_nvenc","-preset","p4","-rc","vbr","-cq","21","-b:v","0"]
            if encoder=="nvenc" else ["-c:v","libx264","-crf","18","-preset","veryfast","-threads","4"])
-    encode = ["ffmpeg","-v","error","-nostdin","-filter_threads","3","-f","rawvideo","-s",size,"-r","30",
+    encode = ["ffmpeg","-y","-v","error","-nostdin","-filter_threads","3","-f","rawvideo","-s",size,"-r","30",
               "-pix_fmt","bgr24","-i","pipe:0","-i","mix.wav","-vf","ass=words.ass,format=yuv420p",
               *codec,
               "-c:a","aac","-b:a","160k","-movflags","+faststart","short.mp4"]
@@ -150,10 +182,11 @@ def frames(work, source, start, dims, spans, groups, titles, style,decision,fx,e
                     continue
                 frame = np.frombuffer(buf,np.uint8).reshape(h,w,3)
                 event=min(events,key=lambda e:abs(e["frame"]-i),default=None)
-                frame,head = camera.crop(frame,i,event,n==spans[si][0])
-                for t,word,mask in titles:
-                    if 0 <= i-t < 40:
-                        camera.layer(frame,mask,i-t,head)
+                jump=n==spans[si][0]
+                frame,head = camera.crop(frame,i,event,jump,zoom[i])
+                for t,word,mask,end in titles:
+                    if t<=i<end:
+                        camera.layer(frame,mask,i-t,head,end-t,jump)
                         break
                 frame=fx.apply(frame,i,n,event)
                 if preview:
@@ -165,7 +198,9 @@ def frames(work, source, start, dims, spans, groups, titles, style,decision,fx,e
         finally:
             enc.stdin.close()
             dec.stdout.close()
-        if enc.wait() or dec.wait() or i!=total:
+        if enc.wait():
+            raise EncodingError("FFmpeg encoder exited early.")
+        if dec.wait() or i!=total:
             raise SystemExit("Video assembly failed. No new files exported.")
     return dict(frames=i,encoder=encoder,cutaway_frames=fx.count,detected_faces=camera.seen, face_checks=camera.probes,
                 masked_frames=camera.mask_frames, mask_misses=camera.misses,

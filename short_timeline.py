@@ -29,7 +29,7 @@ def audio_edit(path, audio, spans):
 
 
 def key(word):
-    return re.sub(r"[^\w]", "", word["word"].casefold())
+    return re.sub(r"[^\w\u0900-\u0963]", "", word["word"].casefold())
 
 
 def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
@@ -80,7 +80,9 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
             phrase = "".join(x["word"] for x in words[i:i+repeat]).strip()
             review.append([round(w["start"], 2), "possible repeated take: " + phrase])
             # Only delete an exact immediate restart, separated by real silence.
-            if (not keep_repeats and repeat >= 3 and len(set(keys[i:i+repeat])) >= 3
+            protected=any(reason and reason[0]=="lower-quality repeated take" and a<=second<b
+                          for a,b,*reason in manual)
+            if (not keep_repeats and not protected and repeat >= 3 and len(set(keys[i:i+repeat])) >= 3
                     and second - boundary["end"] >= .22 and second-w["start"] < 9
                     and quiet[int(boundary["end"]*FPS):int(second*FPS)].sum() >= 5
                     and min(x.get("probability", 1) for x in words[i:i+2*repeat]) > .55):

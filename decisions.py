@@ -18,7 +18,7 @@ COMMON = set("have what than here with from they this will when really your just
 
 
 def tokens(text):
-    return set(re.findall(r"[^\W_]+", text.casefold()))
+    return set(re.findall(r"(?:[^\W_]|[\u0900-\u0963])+",text.casefold()))
 
 
 def sentences(transcript):
@@ -65,7 +65,6 @@ def editorial(audio, transcript, observations, seconds, manual, keep, best, tigh
                 # Preserve the better first take. Don't also drop it in the restart detector.
                 cuts.append((right["start"],right["end"],"lower-quality repeated take"))
                 reasons.append("Second identical take was less clear on camera.")
-                keep=True
     for s in sections:
         if s["quality"]<.32:
             flags.append([s["start"],"Check focus, framing or gaze. Consider a cutaway."])
@@ -103,7 +102,7 @@ def preferences(style,pace):
         for k in ("shot","punch","title_interval","words","caption_y","font"):
             value = float(np.average([s[k] for s in likes],weights=range(1,len(likes)+1)))
             style[k] = round(value) if k in ("font","words") else round(value,3)
-        for k in ("accent","transition","typeface"):
+        for k in ("accent","transition","typeface","look"):
             if k in likes[-1]:
                 style[k]=likes[-1][k]
     else:
@@ -118,7 +117,7 @@ def favorite(report):
     path = PREFS/"favorites.json"
     likes = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
     likes.append({k:v for k,v in data["style"].items() if k in (
-        "shot","punch","title_interval","words","caption_y","font","transition","accent","typeface")})
+        "shot","punch","title_interval","words","caption_y","font","transition","accent","typeface","look")})
     PREFS.mkdir(exist_ok=True)
     path.write_text(json.dumps(likes[-12:],indent=2),encoding="utf-8")
 
@@ -137,13 +136,17 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
             continue
         text = "".join(w["word"] for w in g).strip()
         sample = min(observations,key=lambda x:abs(x["t"]-frames[t]/FPS),default={})
-        # Choose the nearest safe lane to the learned baseline.
-        face_y = sample.get("face_bottom",.45)
+        # Score a phrase's whole exposure. A single passing hand shouldn't make the text bounce.
+        last_frame=frames[min(total-1,g[-1]["end"]+4)]
+        window=[s for s in observations if frames[t]<=s["t"]*FPS<=last_frame] or [sample]
         hands = sample.get("hands",[])
-        lanes = [style["caption_y"],.735,.59,.51,.21]
+        baseline=min(.735,max(.57,style["caption_y"]))
+        lanes = [baseline,.735,.635,.57]
         def cost(y):
-            return (abs(y-style["caption_y"])+4*(face_y-.36<y<face_y+.075)
-                    +sum(1 for x,hy in hands if .09<x<.91 and abs(hy-y)<.11))
+            risk=max(s.get("face_bottom",.45) for s in window)
+            crossings=sum(any(.09<x<.91 and abs(hy-y)<.095 for x,hy in s.get("hands",[])) for s in window)
+            switch=.17 if lines and abs(y-lines[-1]["y"])>.01 and t-lines[-1]["end"]<12 else 0
+            return abs(y-baseline)+switch+max(0,risk+.085-y)*20+.48*crossings/len(window)
         y = min(lanes,key=cost)
         emphasis = bool(tokens(text)&HOOK or re.search(r"\d|[!?]",text))
         lines.append(dict(frame=t,text=text,y=round(y,3),emphasis=emphasis,
@@ -151,8 +154,8 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
         candidates = [w["word"].strip().strip(",.!?;:।") for w in g]
         candidates = [w for w in candidates if 3<=len(w)<=14 and w.casefold() not in COMMON]
         percent = re.search(r"(?<!\d)(100|[1-9]?\d)\s*%",text)
-        if graphics and not percent and total-t>=18 and candidates and (not headings or t-headings[-1]["frame"]>=style["title_interval"]*FPS):
-            headings.append(dict(frame=t,word=max(candidates,key=len).upper(),
+        if graphics and not percent and total-t>=18 and candidates and (not callouts or t-callouts[-1]["frame"]>=30) and (not headings or t-headings[-1]["frame"]>=style["title_interval"]*FPS):
+            headings.append(dict(frame=0 if t<=8 else t,caption_frame=t,word=max(candidates,key=len).upper(),
                                  reason="opening keyword" if not headings else "new thought"))
         elif graphics and total-t>=22 and (not callouts or t-callouts[-1]["frame"]>105):
             if (percent or (hands and min(p[1] for p in hands)<.62)) and all(abs(t-h["frame"])>=42 for h in headings):
@@ -167,7 +170,9 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
             center=beat
         if not (7<center<total-8 and center-last>=max(15,interval*.53)):
             continue
-        kind = style["transition"] if anchor is not None else ("rack" if emphasis else "push")
+        if anchor is None and not emphasis and center not in music_beats:
+            continue
+        kind = style["transition"] if anchor is not None else "push"
         events.append(dict(frame=center,kind=kind,reason="join" if anchor is not None else
                            ("musical accent" if center in music_beats else "phrase emphasis")))
         last=center

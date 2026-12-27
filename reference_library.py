@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 ROOT=Path(__file__).resolve().parent
 SAVED="Studio edits"
-FIELDS=("shot","words","font","typeface","caption_y","accent","transition","punch","title_interval")
+FIELDS=("shot","words","font","typeface","caption_y","accent","transition","punch","title_interval","look")
 ROLES={"Pacing":("shot","title_interval"),"Captions":("words","font","typeface","caption_y"),
        "Motion":("transition","punch"),"Color":("accent",),"Sound":()}
 
@@ -28,7 +28,7 @@ def template(report):
     timeline=report["timeline"]
     out={key:deepcopy(style[key]) for key in FIELDS if key in style}
     out.setdefault("typeface","Segoe UI Black")
-    transitions=[x["kind"] for x in timeline["events"] if x["kind"] in ("whip","wipe","push","rack")]
+    transitions=[x["kind"] for x in timeline["events"] if not x.get("covered") and x["kind"] in ("whip","wipe","push","rack")]
     if transitions:
         out["transition"]=Counter(transitions).most_common(1)[0][0]
     selected=style["measurements"]
@@ -217,6 +217,8 @@ def select(items,words,seconds,observations):
         assignments[role]=dict(reference=p["reference"],fit=round(scores[i][role],3),
                                rank=rank,reused=reused,why=why)
         result.update({k:s[k] for k in fields})
+        if role=="Captions" and "look" in s:
+            result["look"]=s["look"]
         if role in ("Color","Sound"):
             result[role.lower()+"_reference"]=p
     result["measurements"]=[items[i][0] for i in sorted(selected)]

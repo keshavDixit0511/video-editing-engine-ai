@@ -1,8 +1,110 @@
 # Reels Studio
 
-## Start with the desktop editor
+Turn a talking-head recording into a vertical short with your own voice, timed captions, automatic cuts, graphics and optional B-roll. Export a 1080 × 1920 MP4 at 30 fps, a cover and a subtitle file. You can start with **one video** and a built-in look, or supply two or more reference videos for Auto Mix.
 
-Double-click **Open Studio.cmd**. Choose your recording with **Take** or leave it blank for the newest take. Put at least two different reference videos in **style reference** and leave **Styles** blank. Studio chooses the mix automatically for each take.
+[Install on Windows](#install-on-windows) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Command line](#other-engine-commands)
+
+## Install on Windows
+
+These steps are for a 64-bit Windows PC. The desktop app and launchers were tested on Windows. An NVIDIA GPU is optional. The CPU can handle transcription and encoding. Allow several GB of free space for dependencies, models and temporary video files. Keep extra space for exports and their reference copies.
+
+You need internet access for setup. Once the models are cached, editing your own recording runs locally. No paid API key is required. The optional **demo** and text-to-speech commands send their scripts to Microsoft Edge TTS over the internet.
+
+### 1. Install the tools
+
+| Tool | What to install |
+| --- | --- |
+| [Python 3.11](https://www.python.org/downloads/release/python-3119/) | Choose the Windows 64-bit installer. Keep Tcl/Tk and IDLE enabled for the desktop interface. |
+| [uv](https://docs.astral.sh/uv/getting-started/installation/) | Install the Python package manager. On PCs with WinGet, use `winget install --id astral-sh.uv -e`. |
+| [Node.js](https://nodejs.org/en/download/) | Choose the Node 24 Windows installer with npm for Hyperframes. |
+| [FFmpeg and FFprobe](https://www.gyan.dev/ffmpeg/builds/) | Use the full release build. With WinGet, use `winget install --id Gyan.FFmpeg -e`. If installing manually, add the extracted `bin` directory to your user PATH. |
+| [Git for Windows](https://git-scm.com/install/windows) | Optional if you use the ZIP download below. |
+
+Close and reopen PowerShell after installation. Run these checks. Each command should print a version.
+
+```powershell
+uv --version
+node --version
+npm.cmd --version
+ffmpeg -version
+ffprobe -version
+```
+
+### 2. Get the project
+
+**With Git**, open PowerShell in a folder where you can save files and run the following commands.
+
+```powershell
+git clone https://github.com/keshavDixit0511/video-editing-engine-ai.git
+Set-Location .\video-editing-engine-ai
+```
+
+**Without Git**, choose **Code → Download ZIP** on GitHub, extract the ZIP and open the folder containing `engine.cmd` and `requirements.txt`. Type `powershell` into the File Explorer address bar and press Enter.
+
+### 3. Install the editor and download the models
+
+Run these commands in that project folder, one at a time. Stop if a command fails. The first setup can take a while. You don't need to activate the virtual environment.
+
+```powershell
+uv venv --python 3.11 .venv
+uv pip install --python .\.venv\Scripts\python.exe -r requirements.txt
+npm.cmd ci
+npm.cmd run hf -- browser ensure
+```
+
+Download the vision models, Faster Whisper small and Whisper base. Use the same Windows account that will run Studio so it can find the model caches.
+
+```powershell
+.\.venv\Scripts\python.exe vision_setup.py
+.\.venv\Scripts\python.exe -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')"
+.\.venv\Scripts\python.exe -c "import whisper; whisper.load_model('base', device='cpu', download_root='.cache/whisper')"
+```
+
+### 4. Check the installation and launch
+
+```powershell
+.\.venv\Scripts\python.exe -c "import tkinter; print('Tk', tkinter.TkVersion)"
+.\engine.cmd doctor
+.\.venv\Scripts\python.exe -m unittest discover
+& ".\Open Studio.cmd"
+```
+
+Look for a Tk version, a message that Whisper base loaded on CPU, and `OK` from the tests. For later sessions, just double-click **Open Studio.cmd** in File Explorer.
+
+## Edit your first reel
+
+1. **Take** opens your recording. Choose a video with audible speech, ideally a vertical clip of one person. Studio creates its media folders on first launch. You can also put your recording in `raw videos` and leave Take blank to use the newest file.
+2. **Choose a style.** For a first run with no references, leave **Styles** blank and set **Look** to **editorial**, **impact** or **clean**. For Auto Mix, click **References**, copy at least two different videos into that folder, leave **Styles** blank and choose **auto**.
+3. **Build plan** analyzes the clip. Start with a 30-second maximum and **No music** to hear the original voice. Check the suggested cuts and uncertain words. For Auto Mix, click **Why these?** to see which clips contributed and why.
+4. **Preview** renders a draft. Click **Play video** to check the crop, timing and spelling. Double-click a caption to revise it. Select a caption and choose **+ Insert** to try the included `samples\cutaways\reel-film.png` or your own media. Preview again after any changes.
+5. **Export 1080p** saves the final video. Click **Open exports** to find the MP4, SRT, cover, review sheet and edit plan. Use **Load edit** to reopen the `.edit.json` file. Keep the original footage and any inserts in place.
+
+![Studio with a caption selected and the Insert and Save plan buttons highlighted](Auto%20Mix%20Screenshots/07-Insert.png)
+
+For the illustrated walkthrough, click **Guide** in Studio or open `Auto Mix Guide.html` locally. You can also [browse the screenshots on GitHub](Auto%20Mix%20Screenshots).
+
+## Troubleshooting
+
+| Problem | What to try |
+| --- | --- |
+| A command is not recognized | Open a new PowerShell window. Check the tool's installation and PATH. Use `npm.cmd` for the commands above. |
+| Studio closes immediately | Open PowerShell in the project folder and run `.\.venv\Scripts\python.exe studio.py` to see the error. If Tk is missing, enable Tcl/Tk in the Python installer. |
+| A model or the browser is missing | Reconnect to the internet and rerun the corresponding download command in step 3. Keep the project `.cache` and your user account's Hugging Face and Hyperframes caches. |
+| Auto Mix asks for more references | Use two distinct videos other than the raw recording. Duplicate copies count once. With an empty library, choose a built-in Look and clear Styles. |
+| Rendering is slow | Start with a shorter draft, close memory-heavy apps and preview before exporting. The command-line `--cpu` flag forces software encoding. |
+
+## Desktop editing controls
+
+### Choose a look and place graphics
+
+- Leave **Look** on **auto** to match your speaking rate and the selected reference rhythm. **Why these?** explains the choices. With no reference library yet, pick one of the three looks and leave Styles blank to start with a built-in template. Auto Mix requires two distinct clips.
+- Try **editorial** for a serif headline, dark caption strip and a light photo frame. **impact** uses uppercase captions, an animated underline and faster camera moves. **clean** uses a smaller caption treatment and simpler inserts. A chosen reference palette stays in the mix.
+- Enter `Keshav | Video editor` in **Name | Role** to add a speaker introduction. If there's no clear reading window near the opening, Studio skips it and adds a note.
+- Click **Build plan**. Double-click **Headline** to change the large word behind the speaker. Select a **Caption** and click **+ Insert** to put an image or clip at that exact line. **Frame** preserves all edges, **fill** center-crops to portrait and **auto** chooses by aspect ratio. Set 0.5 to 15 seconds. Overlapping inserts are replaced. Double-click a **B-roll** row to remove it or change its framing.
+- A standard plan copies external picks into **B-roll** without overwriting files. A custom `--broll` folder uses files already inside it. An optional generated practice photo is in `samples/cutaways`. It stays outside the automatic asset library.
+- **Save plan** keeps a separate editable timeline. **Preview** or **Export 1080p** can apply a new Look or speaker label without changing your manual inserts, caption corrections or cuts. **Cover** opens a JPEG selected from the finished video. A saved plan needs the original media files to stay in place.
+
+Read the [engineering review](ENGINE_REVIEW.md) for test results and known limitations.
 
 ### Automatic reference mix
 
@@ -28,7 +130,7 @@ The style template contains settings for new footage. Your words, cut list and o
 | Music | Optional instrumental tracks you can use. Choose Music to force one file |
 | Sound effects | Optional short effect. With Sound effects enabled, the first file alphabetically replaces the generated sweep |
 | Brand assets | Optional transparent logo.png |
-| export | MP4, SRT, review contact sheet and local edit report |
+| export | MP4, SRT, cover JPEG, review contact sheet and local edit report |
 
 Only share the MP4 or your intended subtitles. The edit JSON includes local paths, source dialogue, confidence flags, timing and settings. Local analysis stays in `.cache/analysis`. Dashboard review files and favorites are in `.studio`. References are analyzed for visual and sound cues. Their music and video are never copied into the final cut.
 
@@ -38,24 +140,25 @@ The planner scores candidate openings from spoken phrases, confidence, questions
 
 The style analyzer samples color, contrast, text-like regions and camera motion at 5 fps, checks scene changes at source frame spacing and measures sound accents in the first 45 seconds of each reference. Fonts are estimates from local options. Use a saved report with `--style` to reuse a look without the reference file. The scene, motion, hand, mask, audio and wording checks are estimates. Check detailed effects, quick gestures and mixed languages before publishing.
 
-Local CLIP scores your B-roll against caption context. Filenames matching key words take priority. An insert can play at a varying speed, while talking-head speech stays at its original speed. Wide images use perspective insets. Titles use a person mask. The editor uses visible hands to position captions and gesture marks and can draw percentage rings. It applies restrained exposure, contrast and tint corrections with partial skin protection.
+Local CLIP scores your B-roll against caption context. Filenames matching key words take priority. The matcher samples up to three points in a clip and uses the best match to choose the excerpt. Inserts run silently at normal speed. Wide shots and screenshots can keep all their edges on a softened backdrop. Titles use a person mask. The editor uses visible hands to position captions and gesture marks and can draw percentage rings. It applies restrained exposure, contrast and tint corrections with partial skin protection.
 
 Voice processing uses gentle noise reduction, filtering, a gate for quiet room tails and loudness normalization. Severe echo and clipped speech can still require a new recording. Auto music compares onset rates for up to 16 tracks, shifts musical accents toward cuts and reduces music volume while you talk. Without a local track, the voice plays alone. Sound effects are optional.
 
 ### Performance and review
 
-The speech, face and CLIP passes run one at a time. The editor caches analysis by file path, size, modification time and settings. It tries the laptop's NVIDIA encoder and uses CPU encoding if the probe fails. Use `--cpu` to force it. The model checks and final decode run locally. Timing checks compare track lengths and frame count. Black frames, long stills, audio peaks, tracking failures and suppressed titles are recorded for review. A passing check does not prove lip sync or sentence accuracy.
+The speech, face and CLIP passes run one at a time. The editor caches analysis by file path, size, modification time and settings. It tries the laptop's NVIDIA encoder and uses CPU encoding if the probe fails or the hardware encoder stops during rendering. Use `--cpu` to force it. The model checks and final decode run locally. Timing checks compare track lengths and frame count. Integrated loudness, true peak, black frames, long stills, audio peaks, tracking failures and suppressed titles are recorded for review. A passing check does not prove lip sync or sentence accuracy.
 
 ```powershell
 .\engine.cmd edit --plan-only --best --tight --name first
+.\engine.cmd edit --look editorial --speaker "Keshav | Video editor" --broll samples\cutaways --no-archive --name practice
 .\engine.cmd edit --plan export\first.edit.json --preview --name draft
 .\engine.cmd edit --plan export\draft.edit.json --name final
 .\engine.cmd edit --style export\final.edit.json --hint "Reels Studio, Hyperframes" --sfx
 .\engine.cmd edit --pace quiet --no-grade --no-clean --music off --no-broll --cpu
-.\.venv\Scripts\python.exe -m unittest -v test_short test_studio
+.\.venv\Scripts\python.exe -m unittest discover -v
 ```
 
-A plan stores the exact cut list, narration settings and media paths. Rebuild after changing source media or raw cuts. For captions or transitions open the plan in Studio. For template changes edit a copy of the JSON. Use only trusted local plans.
+Use `--no-archive` to keep a test export out of future Auto Mix selections. A plan stores the exact cut list, narration settings and media paths. Rebuild after changing source media or raw cuts. For captions or transitions open the plan in Studio. For template changes edit a copy of the JSON. Use only trusted local plans.
 
 ## Edit your on-camera recording
 
@@ -79,11 +182,11 @@ This mode uses Faster Whisper small with 8-bit CPU inference and a local Whisper
 .\engine.cmd edit --keep-retakes --no-titles
 ```
 
-Use original recording seconds for `--start` and `--remove`. Repeat `--remove` for more cuts. The .edit.json report lists source timestamps for removals and review flags. Use `--fix` to replace an exact misheard word in all captions including titles. It leaves your speech unchanged. Re-render to change burned-in text. Use `--keep-retakes` if deliberate repetition matters. If hair edges, fast gestures or a very tight crop cause masking issues, use `--no-titles`. For a specific visual effect, share the reference timestamp in chat.
+Use original recording seconds for `--start` and `--remove`. Repeat `--remove` for more cuts. The .edit.json report lists source timestamps for removals and review flags. Use `--fix` to replace an exact misheard word in all captions including titles. It leaves your speech unchanged. Re-render to change burned-in text. Use `--keep-retakes` if deliberate repetition matters. If hair edges, fast gestures or a very tight crop cause masking issues, use `--no-titles`.
 
 ## Other engine commands
 
-Open PowerShell in `C:\reels studio`. The launcher selects this folder's Python environment and Hyperframes installation automatically.
+Open PowerShell in the folder containing `engine.cmd`. The launcher selects this folder's Python environment and Hyperframes installation automatically.
 
 ```powershell
 .\engine.cmd doctor
@@ -115,21 +218,3 @@ To speak a different script, record a new take or supply an audio file generated
 ## Customize
 
 Edit `reel.html` to change the typography, animated waveform or Reels Studio branding. The launcher fills the template in a temporary project. Hyperframes renders the frames using one worker to limit memory use. FFmpeg combines them with the narration. Use `npm.cmd run hf -- --help` for standalone Hyperframes commands. Hyperframes' optional whisper.cpp and Kokoro integrations are separate from this launcher's Python Whisper and Edge TTS.
-
-## Rebuild on Windows
-
-The tested machine has Node 24, Python 3.11, uv, FFmpeg and FFprobe on PATH. Keep the project in a writable directory.
-
-```powershell
-npm.cmd ci
-npm.cmd run hf -- browser ensure
-uv venv --python 3.11 .venv
-uv pip install --python .venv\Scripts\python.exe -r requirements.txt
-.\.venv\Scripts\python.exe vision_setup.py
-.\.venv\Scripts\python.exe -c "from faster_whisper import WhisperModel; WhisperModel('small',device='cpu',compute_type='int8')"
-.\.venv\Scripts\python.exe -c "import whisper; whisper.load_model('base', device='cpu', download_root='.cache/whisper')"
-.\engine.cmd doctor
-```
-
-The model lives in `.cache\whisper`. The browser lives in the user's Hyperframes cache. Keep both caches for offline transcription and local rendering.
-# video-editing-engine-ai
