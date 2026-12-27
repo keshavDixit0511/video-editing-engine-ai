@@ -1,6 +1,4 @@
 import json
-import os
-from pathlib import Path
 import re
 import subprocess
 import threading
@@ -54,7 +52,26 @@ def encoder(force_cpu):
     return "cpu"
 
 
-def verify(target,plan,preview,probe):
+def probe(path):
+    command = ["ffprobe","-v","error","-show_streams","-of","json",str(path)]
+    streams = json.loads(subprocess.check_output(command))["streams"]
+    video = next((s for s in streams if s["codec_type"]=="video" and not s["disposition"]["attached_pic"]),None)
+    audio = next((s for s in streams if s["codec_type"]=="audio"),None)
+    if not video or not audio:
+        raise SystemExit(f"{path.name} needs both a video track and recorded sound.")
+    return video,audio
+
+
+def dimensions(v):
+    w,h = v["width"],v["height"]
+    rotation = next((s["rotation"] for s in v.get("side_data_list",[]) if "rotation" in s),0)
+    if abs(rotation)%180 == 90:
+        w,h = h,w
+    scale = min(1,1920/h,3456/w)
+    return round(w*scale/2)*2,round(h*scale/2)*2
+
+
+def verify(target,plan,preview):
     v,a=probe(target)
     duration=plan["frames"]/30
     skew=abs(float(a["duration"])-duration)

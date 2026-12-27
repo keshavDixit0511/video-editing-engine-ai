@@ -365,7 +365,10 @@ class Updater:
             self.run([python, "vision_setup.py"], state, timeout=1200)
         self.run([python, "-m", "unittest", "discover"], state, timeout=240)
         self.run([python, "studio.py", "--check"], state)
-        self.run([python, "engine.py", "edit", "--help"], state)
+        if {"requirements.txt", "local_analysis.py"}.intersection(changes):
+            self.run([python, "engine.py", "doctor"], state)
+        else:
+            self.run([python, "engine.py", "edit", "--help"], state)
 
     def write_files(self, files, changes):
         for name in changes:

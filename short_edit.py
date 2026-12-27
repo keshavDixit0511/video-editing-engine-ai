@@ -1,9 +1,7 @@
 """Reference-guided, single-speaker edits. All analysis and encoding stay local."""
 import json
 import math
-import re
 from pathlib import Path
-import subprocess
 from reference_library import SAVED
 from art_direction import LOOKS
 
@@ -45,32 +43,13 @@ def arguments(commands):
 
 
 def videos(folder):
-    return sorted((p for p in (ROOT/folder).glob("*") if p.is_file() and p.suffix.lower() in EXTENSIONS),
-                  key=lambda p:p.stat().st_mtime,reverse=True)
+    return (p for p in (ROOT/folder).glob("*") if p.suffix.lower() in EXTENSIONS and p.is_file())
 
 
-def probe(path):
-    command = ["ffprobe","-v","error","-show_streams","-of","json",str(path)]
-    streams = json.loads(subprocess.check_output(command))["streams"]
-    video = next((s for s in streams if s["codec_type"]=="video" and not s["disposition"]["attached_pic"]),None)
-    audio = next((s for s in streams if s["codec_type"]=="audio"),None)
-    if not video or not audio:
-        raise SystemExit(f"{path.name} needs both a video track and recorded sound.")
-    return video,audio
-
-
-def dimensions(v):
-    w,h = v["width"],v["height"]
-    rotation = next((s["rotation"] for s in v.get("side_data_list",[]) if "rotation" in s),0)
-    if abs(rotation)%180 == 90:
-        w,h = h,w
-    scale = min(1,1920/h,3456/w)
-    return round(w*scale/2)*2,round(h*scale/2)*2
-
-
-def edit(args, work, recognize):
-    if args.plan:
-        recipe=json.loads(args.plan.read_text(encoding="utf8"))["recipe"]
+def edit(args, work):
+    report = json.loads(args.plan.read_text(encoding="utf8")) if args.plan else None
+    if report is not None:
+        recipe = report["recipe"]
         args.take=Path(recipe["take"])
         args.start=recipe["start"]
         args.seconds=recipe["seconds"]
@@ -78,19 +57,23 @@ def edit(args, work, recognize):
     else:
         args.look=args.look or "auto"
         args.speaker=args.speaker or ""
-    raw = videos("raw videos")
-    take = args.take or (raw[0] if raw else None)
+    take = args.take or max(videos("raw videos"), key=lambda p:p.stat().st_mtime, default=None)
     if not take or not take.is_file():
         raise SystemExit("Put your talking-head video with sound in 'raw videos' first.")
-    take = take.resolve()
-    pool = list(args.ref or [])
-    if not args.plan and not args.style and len(pool)<2:
-        pool += videos("style reference")+videos(Path("style reference")/SAVED)
-    refs = list(dict.fromkeys(p.resolve() for p in pool if p.is_file() and p.resolve()!=take))
-    if not args.plan and not args.style and len(refs)<2:
-        if args.look=="auto" or args.ref:
-            raise SystemExit("Add two or more videos to References, or clear Styles and choose a specific Look.")
-        refs=[]
+    args.take = take.resolve()
+    refs = []
+    if report is None and not args.style:
+        pool = list(args.ref or [])
+        if len(pool)<2:
+            for folder in ("style reference", Path("style reference")/SAVED):
+                pool.extend(sorted(videos(folder), key=lambda p:p.stat().st_mtime, reverse=True))
+        refs = list(dict.fromkeys(p.resolve() for p in pool if p.is_file()))
+        if args.take in refs:
+            refs.remove(args.take)
+        if len(refs)<2:
+            if args.look=="auto" or args.ref:
+                raise SystemExit("Add two or more videos to References, or clear Styles and choose a specific Look.")
+            refs=[]
     if not 1 <= args.seconds <= 180 or not math.isfinite(args.start) or args.start<0:
         raise SystemExit("Use --seconds 1 to 180 and a nonnegative --start.")
     cuts = []
@@ -111,4 +94,4 @@ def edit(args, work, recognize):
     import quality
     import studio_pipeline
     with quality.Meter() as meter:
-        return studio_pipeline.process(args,work,recognize,take,refs,cuts,fixes,probe,dimensions,meter)
+        return studio_pipeline.process(args,work,report,refs,cuts,fixes,meter)

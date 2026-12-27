@@ -5,7 +5,7 @@ import wave
 
 import numpy as np
 
-from short_timeline import RATE,STEP,FPS,read_audio
+from short_timeline import RATE,STEP,FPS,read_audio,frame_power
 
 AUDIO={".wav",".flac",".m4a",".mp3",".ogg",".aac",".opus"}
 
@@ -38,24 +38,22 @@ def accents(audio):
 def choose(root, choice, duration,shot,onset_rate=0):
     if choice=="off":
         return None,[]
-    tracks=sorted(p for p in (root/"Music").glob("*") if p.suffix.lower() in AUDIO)
     if choice!="auto":
         path=Path(choice).resolve()
         if not path.is_file():
             raise SystemExit("Music file not found.")
     else:
+        tracks=sorted(p for p in (root/"Music").glob("*") if p.is_file() and p.suffix.lower() in AUDIO)
+        sample_sec=min(duration,24)
+        target=np.clip(onset_rate,.8,2.8) if onset_rate else (2.15 if shot<2.2 else 1.35)
         def fit(p):
             try:
-                sample_sec=min(duration,24)
                 beats=accents(sample(p,sample_sec,8000,True))
                 rate=len(beats)/max(1,sample_sec)
-                return abs(rate-(np.clip(onset_rate,.8,2.8) if onset_rate else 2.15 if shot<2.2 else 1.35))
+                return abs(rate-target)
             except subprocess.CalledProcessError:
                 return 999
-        if not tracks:
-            return None,[]
-        rated=[(fit(p),p) for p in tracks[:16]]
-        score,path=min(rated)
+        score,path=min(((fit(p),p) for p in tracks[:16]),default=(999,None))
         if score>=999:
             return None,[]
     return path,accents(sample(path,duration+.5,8000,True))
@@ -76,7 +74,7 @@ def align(beats, spans):
 def write(path,audio):
     with wave.open(str(path),"wb") as f:
         f.setparams((1,2,RATE,0,"NONE",""))
-        f.writeframes(np.int16(np.clip(audio,-.98,.98)*32767).tobytes())
+        f.writeframes(np.int16(np.clip(audio,-.98,.98)*32767))
 
 
 def mix(root,work,decision,music,level,clean,sfx):
@@ -87,7 +85,8 @@ def mix(root,work,decision,music,level,clean,sfx):
     filters+=f",loudnorm=I=-16:TP=-2:LRA=10,aresample=48000,asetpts=N/SR/TB,apad=whole_len={frames*STEP},atrim=end_sample={frames*STEP}"
     subprocess.run(["ffmpeg","-v","error","-nostdin","-i",str(work/"edit.wav"),"-af",filters,
                     str(work/"voice.wav")],check=True)
-    src=read_audio(work/"voice.wav").astype(np.float32)/32768
+    src=read_audio(work/"voice.wav").astype(np.float32)
+    src/=32768
     if len(src)!=frames:
         raise SystemExit("Unexpected processed audio length.")
     voice=src.ravel()
@@ -96,7 +95,7 @@ def mix(root,work,decision,music,level,clean,sfx):
         bed=sample(music,(len(voice)+shift)/RATE,RATE,True)[shift:shift+len(voice)]
         if len(bed)!=len(voice):
             raise SystemExit("Music decode failed to cover the edit.")
-        energy=np.sqrt(np.mean(src**2,axis=1))
+        energy=np.sqrt(frame_power(src))
         gain=np.zeros(frames,np.float32)
         last=1.
         for i in range(frames):

@@ -1,5 +1,4 @@
 """Check local planning and audio behavior without a GPU or network."""
-import contextlib
 import json
 from pathlib import Path
 import tempfile
@@ -8,11 +7,11 @@ from unittest import TestCase,mock
 import numpy as np
 
 import decisions
-from short_timeline import FPS,STEP,read_audio
+from short_timeline import STEP,read_audio
 from short_sound import accents,align,mix,write
 from studio_pipeline import validate
 from director_fx import cutaways
-from short_edit import dimensions
+from quality import dimensions
 
 
 class StudioTests(TestCase):
@@ -120,6 +119,33 @@ class StudioTests(TestCase):
             self.assertIsNone(ui.data)
             self.assertEqual(ui.inputs["ref"].get(),"")
             self.assertEqual(ui.sources["ref"][0]["text"],"Auto Mix")
+
+    def test_failed_model_download_keeps_prior_file(self):
+        from io import BytesIO
+        import vision_setup
+        face = self.root/"face.tflite"
+        face.write_bytes(b"previous")
+        with mock.patch.object(vision_setup, "CACHE", self.root), \
+                mock.patch("urllib.request.urlopen", return_value=BytesIO(b"bad download")), \
+                self.assertRaisesRegex(SystemExit, "Model check failed"):
+            vision_setup.check("face.tflite", download=True)
+        self.assertEqual(face.read_bytes(), b"previous")
+        self.assertFalse(list(self.root.glob("*.part")))
+
+    def test_changed_take_stops_before_analysis(self):
+        import studio_pipeline
+        take = self.root/"modified.mp4"
+        take.touch()
+        report = {"recipe":{"signature":[str(take), 1234, 0]}}
+        with mock.patch("quality.probe") as probe, self.assertRaisesRegex(SystemExit,"recording changed"):
+            studio_pipeline.process(mock.Mock(take=take, seconds=30), self.root, report, [], [], {}, None)
+        probe.assert_not_called()
+
+    def test_hidden_titles_skip_rasterization(self):
+        from short_type import title_masks
+        with mock.patch("short_type.subprocess.check_output") as ffmpeg:
+            self.assertEqual(title_masks(self.root, self.style, [dict(frame=0,end=0,word="Hidden")]), [])
+        ffmpeg.assert_not_called()
 
     def test_phone_rotation(self):
         self.assertEqual(dimensions({"width":1920,"height":1080,"side_data_list":[{"rotation":90}]}),(1080,1920))

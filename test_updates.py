@@ -43,6 +43,11 @@ class UpdateTests(unittest.TestCase):
         self.up.health = Mock()
         self.remote = Repository({**self.files,"studio.py":b"print(1)\n"})
 
+    def test_speech_updates_verify_local_model(self):
+        self.up.run = Mock()
+        updates.Updater.health(self.up, self.up.info(), {"requirements.txt"})
+        self.assertEqual(self.up.run.call_args.args[0][1:], ["engine.py","doctor"])
+
     def test_code_only_update_and_restore(self):
         for folder in ["raw videos","style reference","B-roll","export",".studio",".cache",".venv","node_modules"]:
             (self.root/folder).mkdir()

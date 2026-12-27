@@ -1,6 +1,5 @@
 """Pick local cutaways, protect skin tones, animate insets and hand-linked callouts."""
 from pathlib import Path
-import re
 
 import cv2
 import numpy as np
@@ -20,23 +19,25 @@ def cutaways(folder,decision,work):
     captions=decision["captions"]
     text=[" ".join(line["text"] for line in captions[max(0,i-1):i+2]) for i in range(len(captions))]
     scores=offline("match",work,dict(text=text,assets=[signature(p) for p in assets]))
+    tags = {}
+    for p in assets:
+        if p.name in scores:
+            words = tokens(p.stem.replace("_"," "))-COMMON
+            tags[p.name] = {x for x in words if len(x)>=3 or x in {"ai","vr","3d"}}
     picks=[]
     for i,line in enumerate(captions):
         frame=line["frame"]
         if frame<30 or frame>decision["frames"]-30:
             continue
-        for p in assets:
-            if p.name not in scores:
-                continue
-            tags=tokens(p.stem.replace("_"," "))-COMMON
-            tags={x for x in tags if len(x)>=3 or x in {"ai","vr","3d"}}
-            literal=bool(tokens(line["text"])&tags)
-            sample=scores[p.name][i]
+        words = tokens(line["text"])
+        for name,keywords in tags.items():
+            literal = bool(words & keywords)
+            sample=scores[name][i]
             score=sample["score"] if isinstance(sample,dict) else sample
             index=sample["index"] if isinstance(sample,dict) else 0
             if not literal and score<.254:
                 continue
-            picks.append((score+.14*literal,frame,p.name,literal,index))
+            picks.append((score+.14*literal,frame,name,literal,index))
     accepted=[]
     for value,t,name,literal,index in sorted(picks,reverse=True):
         if any(abs(t-x["frame"])<160 or x["asset"]==name for x in accepted):

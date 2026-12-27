@@ -31,14 +31,6 @@ test_reference_library.py
 test_short.py
 test_studio.py
 samples/cutaways/reel-film.png
-Auto Mix Screenshots/01-Choose-videos.png
-Auto Mix Screenshots/02-Build-plan.png
-Auto Mix Screenshots/03-Selected-references.png
-Auto Mix Screenshots/04-Why-these.png
-Auto Mix Screenshots/05-Review-edit.png
-Auto Mix Screenshots/06-Preview-export.png
-Auto Mix Screenshots/07-Insert.png
-Auto Mix Screenshots/08-Framing.png
 studio-files.txt
 studio_update.py
 test_updates.py

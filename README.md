@@ -83,24 +83,22 @@ npm.cmd ci
 npm.cmd run hf -- browser ensure
 ```
 
-Download the vision models, Faster Whisper small and Whisper base. Use the same Windows account that will run Studio so it can find the model caches.
+Download the vision models and multilingual Faster Whisper small. Use the same Windows account that will run Studio so it can find the model caches.
 
 ```powershell
 .\.venv\Scripts\python.exe vision_setup.py
-.\.venv\Scripts\python.exe -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')"
-.\.venv\Scripts\python.exe -c "import whisper; whisper.load_model('base', device='cpu', download_root='.cache/whisper')"
+.\engine.cmd doctor --download-speech
 ```
 
 ### 4. Check the installation and launch
 
 ```powershell
 .\.venv\Scripts\python.exe -c "import tkinter; print('Tk', tkinter.TkVersion)"
-.\engine.cmd doctor
 .\.venv\Scripts\python.exe -m unittest discover
 & ".\Open Studio.cmd"
 ```
 
-Look for a Tk version, a message that Whisper base loaded on CPU, and `OK` from the tests. For later sessions, just double-click **Open Studio.cmd** in File Explorer.
+Look for a Tk version, the message `Faster Whisper small loaded on CPU (INT8)`, and `OK` from the tests. For later sessions, just double-click **Open Studio.cmd** in File Explorer.
 
 ## Edit your first reel
 
@@ -114,7 +112,7 @@ From the start screen, select **Choose recording** or reopen a project from **Re
 
 ![Studio with a caption selected and the Insert and Save plan buttons highlighted](Auto%20Mix%20Screenshots/07-Insert.png)
 
-For the illustrated walkthrough, click **Guide** in Studio or open `Auto Mix Guide.html` locally. You can also [browse the screenshots on GitHub](Auto%20Mix%20Screenshots).
+For the illustrated walkthrough, click **Guide** in Studio or open `Auto Mix Guide.html` locally. You can also [browse the screenshots on GitHub](https://github.com/keshavDixit0511/video-editing-engine-ai/tree/main/Auto%20Mix%20Screenshots).
 
 ## Troubleshooting
 
@@ -206,7 +204,7 @@ Record one person, preferably in vertical orientation. Leave some space above yo
 
 The editor samples up to 45 seconds per reference for pace, motion, likely text height and placement, and accent color. It estimates the style, with defaults for missing cues. It uses your own pictures and audio, tracks one face, places occasional animated words behind the speaker where space permits, highlights spoken words, levels voice volume and adds push or whip transitions. It does not import music, branding, graphics, or footage from references. There is no automatic publishing.
 
-This mode uses Faster Whisper small with 8-bit CPU inference and a local Whisper base fallback. Full exports are 1080 × 1920, 30 fps, H.264/AAC. By default it starts at the beginning and aims for a sentence break within 60 edited seconds. Without Find opening it analyzes up to twice the requested duration plus 15 seconds, starting at the selected offset.
+Auto Mix, narration captions and standalone transcription share Faster Whisper small with 8-bit CPU inference. Recordings are transcribed offline. Run `.\engine.cmd doctor` to verify your local models. If the speech model is missing, run `.\engine.cmd doctor --download-speech` while online. Full exports are 1080 × 1920, 30 fps, H.264/AAC. By default it starts at the beginning and aims for a sentence break within 60 edited seconds. Without Find opening it analyzes up to twice the requested duration plus 15 seconds, starting at the selected offset.
 
 ### Fine-tune an edit from PowerShell
 
@@ -247,9 +245,9 @@ To speak a different script, record a new take or supply an audio file generated
 
 - **reel** creates a 1080 × 1920, 30 fps MP4 with animated captions, a standalone MP3 and an editable SRT. The video already includes visible captions. Editing the SRT only changes the separate subtitle file. Review wording and timing before posting.
 - **voice** creates an MP3 only. When you use text or a script file, voice and reel send the script to Microsoft's online Edge TTS service. The default voice is `en-IN-NeerjaNeural`. Run `.\.venv\Scripts\edge-tts.exe --list-voices` for other options.
-- **transcribe** uses the local multilingual Whisper base model on CPU. It accepts videos and audio files. Omit `--language` for automatic detection. For generated narration, the engine takes the language from the voice unless you override it.
+- **transcribe** uses the local multilingual Faster Whisper small model on CPU. It accepts videos and audio files. Omit `--language` for automatic detection. For generated narration, the engine takes the language from the voice unless you override it.
 - **doctor** checks the local renderer, tools and model. **demo** also tests live speech synthesis and a complete render.
 
 ## Customize
 
-Edit `reel.html` to change the typography, animated waveform or Reels Studio branding. The launcher fills the template in a temporary project. Hyperframes renders the frames using one worker to limit memory use. FFmpeg combines them with the narration. Use `npm.cmd run hf -- --help` for standalone Hyperframes commands. Hyperframes' optional whisper.cpp and Kokoro integrations are separate from this launcher's Python Whisper and Edge TTS.
+Edit `reel.html` to change the typography, animated waveform or Reels Studio branding. The launcher fills the template in a temporary project. Hyperframes renders the frames using one worker to limit memory use. FFmpeg combines them with the narration. Use `npm.cmd run hf -- --help` for standalone Hyperframes commands. Hyperframes' optional whisper.cpp and Kokoro integrations are separate from this launcher's Faster Whisper and Edge TTS.

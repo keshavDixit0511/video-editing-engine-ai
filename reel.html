@@ -47,12 +47,12 @@ svg { position:absolute; top:885px; left:-180px; width:1440px; height:730px; ove
 const duration = __DURATION__;
 const tl = gsap.timeline({paused:true});
 const wave = document.querySelector("#wave");
+const cycles = Math.ceil(duration/1.85);
 for (let i=0; i<74; i++) {
   const p = document.createElementNS("http://www.w3.org/2000/svg","path");
   const u = i/73;
   p.setAttribute("d", "M -80 "+(310+240*u)+" C 320 "+(990-1040*u)+" 425 "+(-395+1170*u)+" 760 "+(306+64*u)+" S 1130 "+(880-1000*u)+" 1520 "+(200+240*u));
   wave.appendChild(p);
-  const cycles = Math.ceil(duration/1.85);
   tl.to(p, {y:Math.sin(u*5.6)*65, duration:duration/cycles, ease:"sine.inOut",
      repeat:cycles-1,yoyo:true},0);
 }

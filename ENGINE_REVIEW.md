@@ -2,7 +2,15 @@
 
 ## Scope
 
-The audit followed the Windows launchers and desktop editor through media selection, speech and camera analysis, reference scoring, timeline construction, audio mixing, portrait rendering, export checks and template reuse. It also covered the separate Hyperframes narration workflow, local model setup, dependencies, guides and tests. Implementation focused on the single-speaker `edit` workflow. The Hyperframes text reel and Edge TTS voice modes retain their existing behavior.
+The audit followed the Windows launchers and desktop editor through media selection, speech and camera analysis, reference scoring, timeline construction, audio mixing, portrait rendering, export checks and template reuse. It also covered the separate Hyperframes narration workflow, local model setup, dependencies, guides and tests. The desktop studio, narration commands and standalone subtitles share one local speech backend. Edge TTS remains optional for generated voices.
+
+## Speech and cleanup checks
+
+- Reels Studio uses the multilingual Faster Whisper small model in CPU INT8 mode for Auto Mix, standalone subtitles and narration timing. Run `.\engine.cmd doctor` offline to check the local model. Setup can download it with `.\engine.cmd doctor --download-speech`.
+- On the same 6.28-second English practice clip, median standalone subtitle time including process startup fell from 18.20 seconds to 6.89 seconds. Each command ran three times with four CPU threads and models already on disk. The old command used Whisper base and the new command used Faster Whisper small. This compares the two configurations on one laptop. Auto Mix already used Faster Whisper, so the timing does not predict full export speed.
+- The project environment went from 67 Python packages to 51. Its file sizes totaled about 580 MiB after cleanup, down from 1,295 MiB. Those are logical sizes. Package caches and hard links affect actual disk use.
+- The engine reads a saved plan once, verifies the source before analysis and uses its chosen titles. It checks local vision files when needed, skips foreground segmentation when there are no visible titles and passes contiguous frames to FFmpeg without a second byte buffer. The installer includes the illustrated guide once.
+- A fresh Python environment built offline from the project package cache passed both a 1080 × 1920 NVIDIA Auto Mix export and a 540 × 960 software preview with titles disabled. Both outputs decoded fully with 127 frames and 0 ms of measured audio duration difference. The first word was flagged for review.
 
 ## What changed
 

@@ -1,6 +1,5 @@
 """Render shaped, animated type with FFmpeg/libass. No cloud fonts or scripts."""
 from functools import lru_cache
-import re
 from PIL import ImageFont
 import subprocess
 import unicodedata
@@ -27,11 +26,16 @@ def safe(s):
     return s.replace("\\", " ").replace("{", "(").replace("}", ")").replace("\n"," ").replace("\r"," ")
 
 
-def clock(frame, srt=False):
-    scale = 1000 if srt else 100
-    secs, sub = divmod(round(frame*scale/FPS),scale)
-    if srt:
-        return f"{secs//3600:02}:{secs//60%60:02}:{secs%60:02},{sub:03}"
+def srt_cue(index, start, end, text):
+    def timestamp(seconds):
+        secs, ms = divmod(round(seconds*1000), 1000)
+        return f"{secs//3600:02}:{secs//60%60:02}:{secs%60:02},{ms:03}"
+    text = text.strip().replace("-->", "->")
+    return f"{index}\n{timestamp(start)} --> {timestamp(end)}\n{text}\n\n"
+
+
+def clock(frame):
+    secs, sub = divmod(round(frame*100/FPS), 100)
     return f"{secs//3600}:{secs//60%60:02}:{secs%60:02}.{sub:02}"
 
 
@@ -131,7 +135,7 @@ def captions(work,groups,profile,duration,lines_plan=None,speaker=None):
         start=group[0]["start"]
         end=min(duration,group[-1]["end"]+6,groups[i+1][0]["start"] if i+1<len(groups) else duration)
         phrase=" ".join(w["word"].strip() for w in group)
-        subs.append(f"{i+1}\n{clock(start,True)} --> {clock(end,True)}\n{phrase}\n\n")
+        subs.append(srt_cue(i+1, start/FPS, end/FPS, phrase))
         parts=[safe(w["word"].strip()) for w in group]
         if look=="impact":
             parts=[s.upper() for s in parts]
@@ -160,29 +164,15 @@ def captions(work,groups,profile,duration,lines_plan=None,speaker=None):
     (work/"short.srt").write_text("".join(subs),encoding="utf-8")
 
 
-def title_masks(work, groups, profile,selected=None):
-    """Rasterize only one matte per title. Reuse it for every animation frame."""
-    titles = []
-    skip = {"with","that","your","this","have","from","will","just","they","what","there","about","into","then"}
-    for i,g in enumerate(groups):
-        t = g[0]["start"]
-        if titles and t-titles[-1][0] < profile["title_interval"]*FPS:
-            continue
-        tokens = [re.sub(r"[\W_]+$","",w["word"].strip()) for w in g]
-        options = [x for x in tokens if 3<=len(x)<=14 and x.lower() not in skip]
-        if not options:
-            continue
-        word = max(options,key=len).upper()
-        titles.append((t,word))
-    ends={}
-    if selected is not None:
-        ends={item["frame"]:item.get("end",item["frame"]+40) for item in selected}
-        titles=[(item["frame"],item["word"]) for item in selected if ends[item["frame"]]>item["frame"]]
+def title_masks(work, profile, selected):
+    """Rasterize each visible planned title once for the entire animation."""
+    titles = [item for item in selected if item["end"] > item["frame"]]
     if not titles:
         return []
     face={"editorial":"Georgia","clean":"Segoe UI"}.get(profile.get("look"),"Impact")
     ass = HEADER.format(height=400,font=face,size=240,outline=0,shadow=0)
-    for i,(_,word) in enumerate(titles):
+    for i,item in enumerate(titles):
+        word = item["word"]
         if face=="Georgia" and word.isupper() and len(word)>3:
             word=word.capitalize()
         size = min(325,int(960/max(.01,width(word,face))))
@@ -195,8 +185,9 @@ def title_masks(work, groups, profile,selected=None):
         "color=black:s=1080x400:r=1","-vf","ass=titles.ass","-frames:v",str(len(titles)),
         "-pix_fmt","gray","-f","rawvideo","pipe:1"],cwd=work)
     result = []
-    for (t,word),image in zip(titles,np.frombuffer(data,np.uint8).reshape(-1,400,1080)):
+    for item,image in zip(titles,np.frombuffer(data,np.uint8).reshape(len(titles),400,1080)):
         ys,xs = np.where(image>20)
         if len(ys):
-            result.append((t,word,image[ys.min():ys.max()+1,xs.min():xs.max()+1].copy(),ends.get(t,t+40)))
+            mask = image[ys.min():ys.max()+1,xs.min():xs.max()+1].copy()
+            result.append((item["frame"],mask,item["end"]))
     return result

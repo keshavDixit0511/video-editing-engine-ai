@@ -1,4 +1,4 @@
-openai-whisper==20250625
+numpy==2.4.6
 edge-tts==7.4.2
 mediapipe==1.5.0
 opencv-contrib-python==5.1.0.95

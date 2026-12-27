@@ -154,7 +154,7 @@ def select(items,words,seconds,observations):
     face=median(s.get("face_bottom",.43) for s in observations)
     length=median(len(w["word"].strip()) for w in words)
     scores=[]
-    for p,settings,own in items:
+    for p,settings,_ in items:
         lane=settings["caption_y"]
         crowded=sum(abs(y-lane)<.1 for y in hands)/max(1,len(hands))
         legibility=min(1,p["caption_samples"]/max(3,p["seconds"]*.55))
@@ -185,7 +185,7 @@ def select(items,words,seconds,observations):
                 pool=originals
         if len(originals)>=2 and any(items[i][2] for i in selected):
             pool=[i for i in pool if not items[i][2] or i in selected]
-        def score(i):
+        def score(i,role=role):
             return scores[i][role]+(.075 if i in selected else 0)
         i=max(pool,key=score)
         reused=i in selected

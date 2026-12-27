@@ -8,7 +8,7 @@ import sys
 
 import numpy as np
 
-from vision_setup import CACHE
+from vision_setup import CACHE, check
 
 ROOT = Path(__file__).resolve().parent
 
@@ -20,12 +20,16 @@ def signature(path):
 
 
 def offline(task, work, data, cache=True):
-    folder=ROOT/".cache"/"analysis"
-    folder.mkdir(parents=True,exist_ok=True)
-    raw=json.dumps([task,{k:v for k,v in data.items() if k!="audio"},Path(__file__).stat().st_mtime_ns],sort_keys=True)
-    path=(folder/hashlib.sha256(raw.encode()).hexdigest()).with_suffix(".json") if cache else work/(task+".json")
-    if path.exists():
-        return json.loads(path.read_text("utf8"))
+    path=work/(task+".json")
+    if cache:
+        folder=ROOT/".cache"/"analysis"
+        folder.mkdir(parents=True,exist_ok=True)
+        # The temporary WAV changes on every edit. Its source and time window identify it.
+        key={k:v for k,v in data.items() if k!="audio"}
+        raw=json.dumps([task,key,Path(__file__).stat().st_mtime_ns],sort_keys=True)
+        path=folder/(hashlib.sha256(raw.encode()).hexdigest()+".json")
+        if path.exists():
+            return json.loads(path.read_text("utf8"))
     (work/"job.json").write_text(json.dumps(data),encoding="utf8")
     print("Analyzing",task,flush=True)
     subprocess.run([sys.executable,__file__,task,str(work/"job.json"),str(path)],check=True,
@@ -33,18 +37,41 @@ def offline(task, work, data, cache=True):
     return json.loads(path.read_text("utf8"))
 
 
+def speech_model(download=False):
+    from faster_whisper import WhisperModel, download_model
+    try:
+        folder = download_model("small", local_files_only=not download)
+        # A missing tokenizer would otherwise trigger an unrelated remote download.
+        if not (Path(folder) / "tokenizer.json").is_file():
+            raise FileNotFoundError("Missing tokenizer.json")
+        return WhisperModel(folder, device="cpu", compute_type="int8", cpu_threads=4, local_files_only=True)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise SystemExit(f"Cannot load Faster Whisper small. Run engine.cmd doctor --download-speech online. {error}") from error
+
+
+def transcribe(audio, work=None, language=None, hint="", identity=None):
+    job = dict(identity or {}, audio=str(audio), language=None if language=="auto" else language, hint=hint)
+    # For a render, release model memory in a worker before encoding starts.
+    if work is None:
+        return speech(job)
+    return offline("speech", work, job, cache=identity is not None)
+
+
 def speech(job):
-    from faster_whisper import WhisperModel
-    model = WhisperModel("small",device="cpu",compute_type="int8",cpu_threads=4,local_files_only=True)
-    parts,info = model.transcribe(job["audio"],language=job["language"],beam_size=3,
-                       word_timestamps=True,initial_prompt=job["hint"] or None,condition_on_previous_text=False)
-    segments = [dict(start=s.start,end=s.end,text=s.text,
-                     words=[dict(start=w.start,end=w.end,word=w.word,probability=w.probability)
-                            for w in s.words or []]) for s in parts]
+    model = speech_model()
+    try:
+        parts,info = model.transcribe(job["audio"], language=job["language"], beam_size=3,
+            word_timestamps=True, initial_prompt=job["hint"] or None, condition_on_previous_text=False)
+        segments = [dict(start=s.start, end=s.end, text=s.text,
+                         words=[dict(start=w.start, end=w.end, word=w.word, probability=w.probability)
+                                for w in s.words or []]) for s in parts]
+    except (IndexError, OSError, ValueError, RuntimeError) as error:
+        raise SystemExit(f"Cannot transcribe this recording. Check the audio track and language. {error}") from error
     return dict(text="".join(s["text"] for s in segments),segments=segments,language=info.language)
 
 
 def scan(job):
+    check("face.tflite", "hands.task")
     import cv2
     import mediapipe as mp
     from short_visuals import picture
@@ -108,6 +135,7 @@ def scan(job):
 
 
 def match(job):
+    check("clip.onnx", "tokenizer.json")
     import cv2
     import onnxruntime as ort
     from tokenizers import Tokenizer

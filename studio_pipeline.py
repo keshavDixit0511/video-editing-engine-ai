@@ -7,14 +7,13 @@ import subprocess
 import art_direction as art
 import decisions
 import director_fx
-from local_analysis import offline, signature
+from local_analysis import offline, signature, transcribe
 import quality
 import reference_library
 import short_sound
 import short_timeline as tl
 import short_type
 import short_visuals
-import vision_setup
 
 ROOT=Path(__file__).resolve().parent
 
@@ -63,38 +62,41 @@ def validate(plan,style,audio,assets):
             raise SystemExit("B-roll must be a local image or clip in the chosen asset folder.")
 
 
-def process(args,work,recognize,take,refs,cuts,fixes,probe,dimensions,meter):
-    vision_setup.check()
-    video,_=probe(take)
-    dims=dimensions(video)
+def process(args,work,report,refs,cuts,fixes,meter):
+    take = args.take
+    source = signature(take)
+    window = args.seconds*2+15
+    if report is not None:
+        recipe = report["recipe"]
+        if recipe["signature"] != source:
+            raise SystemExit("Source recording changed. Generate a new plan.")
+        window = recipe.get("window", window)
+    elif args.best:
+        window = max(300,window)
+    video,_=quality.probe(take)
+    dims=quality.dimensions(video)
     print("Analyzing",take.name,flush=True)
     audiofile=work/"recording.wav"
-    window=max(300,args.seconds*2+15) if args.best else args.seconds*2+15
-    if args.plan:
-        window=json.loads(args.plan.read_text(encoding="utf8"))["recipe"].get("window",window)
     subprocess.run(["ffmpeg","-nostdin","-v","error","-ss",str(args.start),"-i",str(take),
         "-map","0:a:0","-t",str(window),"-af","aresample=48000:async=1:first_pts=0",
         "-ac","1","-c:a","pcm_s16le",str(audiofile)],check=True)
     audio=tl.read_audio(audiofile)
-    ident=dict(file=signature(take),start=args.start,duration=len(audio)/tl.FPS)
+    ident=dict(file=source,start=args.start,duration=len(audio)/tl.FPS)
     observations=offline("scan",work,dict(**ident,dims=dims))
-    if args.plan:
-        report=json.loads(args.plan.read_text(encoding="utf8"))
-        if report["recipe"]["signature"]!=signature(take):
-            raise SystemExit("Source recording changed. Generate a new plan.")
+    if report is not None:
         style=report["style"]
         if args.look is not None:
             art.override(report,"look",args.look)
         if args.speaker is not None:
             art.override(report,"speaker",args.speaker)
         plan=report["timeline"]
-        music=report["recipe"]["music"]
+        music=recipe["music"]
         music=Path(music) if music else None
         if music and not music.is_file():
             raise SystemExit("The selected music file is missing. Regenerate the plan.")
-        args.sfx=report["recipe"]["sfx"]
-        args.no_clean=report["recipe"]["no_clean"]
-        args.music_db=report["recipe"]["music_db"]
+        args.sfx=recipe["sfx"]
+        args.no_clean=recipe["no_clean"]
+        args.music_db=recipe["music_db"]
     else:
         if args.style:
             obj=json.loads(args.style.read_text(encoding="utf8"))
@@ -104,19 +106,14 @@ def process(args,work,recognize,take,refs,cuts,fixes,probe,dimensions,meter):
             library=reference_library.candidates(refs,take)
         else:
             style=art.standalone(args.look)
-        backend="Faster Whisper small, INT8"
-        try:
-            transcript=offline("speech",work,dict(**ident,audio=str(audiofile),language=args.language,hint=args.hint))
-        except subprocess.CalledProcessError:
-            backend="Whisper base"
-            print("Using local Whisper base fallback.",flush=True)
-            transcript=json.loads(recognize(args,audiofile,work,"json").read_text(encoding="utf8"))
+        transcript=transcribe(audiofile,work,args.language,args.hint,ident)
         spans,words,changes,review,story=decisions.editorial(audio,transcript,observations,args.seconds,
             cuts,args.keep_retakes,args.best,args.tight)
-        for w in words:
-            w["word"]=re.sub(r"[\w\u0900-\u097f]+",lambda m:fixes.get(m[0].casefold(),m[0]),w["word"])
+        if fixes:
+            for w in words:
+                w["word"]=re.sub(r"[\w\u0900-\u097f]+",lambda m:fixes.get(m[0].casefold(),m[0]),w["word"])
         seconds=sum(b-a for a,b in spans)/tl.FPS
-        if not args.style and refs:
+        if refs:
             active=[s for s in observations if any(a<=s["t"]*tl.FPS<b for a,b in spans)]
             style=reference_library.select(library,words,seconds,active or observations)
             print("Reference mix:",", ".join(k+" from "+v["reference"] for k,v in style["sources"].items()),flush=True)
@@ -140,9 +137,9 @@ def process(args,work,recognize,take,refs,cuts,fixes,probe,dimensions,meter):
         controls={"language":args.language or "auto","pace":args.pace,"remove":", ".join(args.remove),
                   "fix":", ".join(args.fix),"no-broll":args.no_broll,"no-titles":args.no_titles,
                   "tight":args.tight,"best":args.best}
-        report=dict(source=take.name,style=style,timeline=plan,story=story,speech_backend=backend,
+        report=dict(source=take.name,style=style,timeline=plan,story=story,speech_backend="Faster Whisper small, INT8",
             recipe=dict(controls=controls,base_type=base_type,refs=[str(p.resolve()) for p in args.ref or []],
-                        speaker=args.speaker,take=str(take),signature=signature(take),start=args.start,seconds=args.seconds,window=window,
+                        speaker=args.speaker,take=str(take),signature=source,start=args.start,seconds=args.seconds,window=window,
                         broll=str(args.broll.resolve()),music=str(music) if music else None,
                         sfx=args.sfx,no_clean=args.no_clean,music_db=args.music_db),
             analyzed_seconds=len(audio)/tl.FPS,output_seconds=round(seconds,3),
@@ -166,20 +163,20 @@ def process(args,work,recognize,take,refs,cuts,fixes,probe,dimensions,meter):
         tl.audio_edit(work/"edit.wav",audio,plan["spans"])
         short_sound.mix(ROOT,work,plan,music,args.music_db,not args.no_clean,args.sfx)
         short_type.captions(work,groups,style,duration,plan["captions"],plan.get("lower_third"))
-        titles=short_type.title_masks(work,groups,style,plan["titles"])
+        titles=short_type.title_masks(work,style,plan["titles"])
         encoder=quality.encoder(args.cpu)
         for attempt in ([encoder,"cpu"] if encoder=="nvenc" else ["cpu"]):
             fx=director_fx.Effects(plan,args.broll,style,observations)
             print("Rendering with",attempt,flush=True)
             try:
-                stats=short_visuals.frames(work,take,args.start,dims,plan["spans"],groups,titles,style,plan,fx,attempt,args.preview)
+                stats=short_visuals.frames(work,take,args.start,dims,titles,style,plan,fx,attempt,args.preview)
                 break
             except (BrokenPipeError,short_visuals.EncodingError):
                 if attempt=="cpu":
                     raise SystemExit("Software encoding failed. Check disk space and FFmpeg.")
                 print("Hardware encoder stopped. Retrying with software encoding.",flush=True)
         target=work/"short.mp4"
-        stats.update(quality.verify(target,plan,args.preview,probe))
+        stats.update(quality.verify(target,plan,args.preview))
         if stats["detected_faces"]<.65*stats["face_checks"]:
             stats["issues"].append("Face unavailable at several checks. Review the crop.")
         if stats["mask_misses"]:

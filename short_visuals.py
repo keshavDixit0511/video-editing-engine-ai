@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from short_timeline import FPS
-from vision_setup import CACHE
+from vision_setup import CACHE, check
 
 W,H = 1080,1920
 
@@ -139,12 +139,12 @@ class Camera:
         region[:] = (region*(1-darkness))*(1-a)+color*a
 
 
-def frames(work, source, start, dims, spans, groups, titles, style,decision,fx,encoder,preview):
+def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview):
     import mediapipe as mp
     cv2.setNumThreads(3)
     v = mp.tasks.vision
     w,h = dims
-    total = sum(b-a for a,b in spans)
+    spans, total = decision["spans"], decision["frames"]
     events=[e for e in decision["events"] if not e.get("covered")]
     zoom=movement(events,spans,total,style)
     beats=[e["frame"] for e in events]
@@ -165,8 +165,12 @@ def frames(work, source, start, dims, spans, groups, titles, style,decision,fx,e
               "-c:a","aac","-b:a","160k","-movflags","+faststart","short.mp4"]
     with ExitStack() as ctx:
         ctx.callback(fx.close)
+        check("face.tflite")
         face = ctx.enter_context(v.FaceDetector.create_from_model_path(str(CACHE/"face.tflite")))
-        person = ctx.enter_context(v.ImageSegmenter.create_from_model_path(str(CACHE/"person.tflite")))
+        person = None
+        if titles:
+            check("person.tflite")
+            person = ctx.enter_context(v.ImageSegmenter.create_from_model_path(str(CACHE/"person.tflite")))
         camera = Camera(mp,face,person,(h,w),style)
         dec = ctx.enter_context(subprocess.Popen(decode,stdout=subprocess.PIPE))
         enc = ctx.enter_context(subprocess.Popen(encode,stdin=subprocess.PIPE,cwd=work))
@@ -184,14 +188,14 @@ def frames(work, source, start, dims, spans, groups, titles, style,decision,fx,e
                 event=min(events,key=lambda e:abs(e["frame"]-i),default=None)
                 jump=n==spans[si][0]
                 frame,head = camera.crop(frame,i,event,jump,zoom[i])
-                for t,word,mask,end in titles:
+                for t,mask,end in titles:
                     if t<=i<end:
                         camera.layer(frame,mask,i-t,head,end-t,jump)
                         break
                 frame=fx.apply(frame,i,n,event)
                 if preview:
                     frame=cv2.resize(frame,(540,960),interpolation=cv2.INTER_AREA)
-                enc.stdin.write(frame.tobytes())
+                enc.stdin.write(np.ascontiguousarray(frame))
                 if i%90==0:
                     print(f"Rendering {i}/{total} frames",flush=True)
                 i += 1

@@ -1,4 +1,5 @@
 """Speech edits share one 30 fps clock for pictures, captions and audio."""
+from bisect import bisect_right
 import math
 import re
 import wave
@@ -25,7 +26,16 @@ def audio_edit(path, audio, spans):
             piece = audio[a:b].copy().ravel()
             piece[:240] = piece[:240]*fade
             piece[-240:] = piece[-240:]*fade[::-1]
-            out.writeframes(piece.tobytes())
+            out.writeframesraw(piece)
+
+
+def frame_power(audio):
+    # Sum the squares per frame without allocating a float copy of the entire take.
+    return np.einsum("ij,ij->i", audio, audio, dtype=np.float64) / audio.shape[1]
+
+
+def speech_words(transcript):
+    return (w for s in transcript["segments"] for w in s.get("words", []) if w["word"].strip())
 
 
 def key(word):
@@ -36,10 +46,9 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
     n = len(audio)
     if n < 9:
         raise SystemExit("This take is too short.")
-    level = 10*np.log10(np.mean(audio.astype("float32")**2, axis=1)+1) - 90.31
+    level = 10*np.log10(frame_power(audio)+1) - 90.31
     quiet = level < np.clip(np.percentile(level, 15)+7, -48, -33)
-    words = [dict(w) for seg in transcript["segments"] for w in seg.get("words", [])
-             if w["word"].strip() and w["start"] < n/FPS]
+    words = [dict(w) for w in speech_words(transcript) if w["start"] < n/FPS]
     if not words or np.all(quiet):
         raise SystemExit("No clear speech detected. Check the audio or try --language en or hi.")
     keep = np.ones(n, dtype=bool)
@@ -116,6 +125,7 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
             remove(a,b,"tiny fragment")
     spans = np.flatnonzero(np.diff(np.r_[False,keep,False])).reshape(-1,2).tolist()
     track = np.r_[0,np.cumsum(keep)]
+    ends = [b for _,b in spans]
     final = []
     for w in words:
         a = max(0, min(n-1, round(w["start"]*FPS)))
@@ -132,17 +142,18 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
             final[-1]["end"] = max(final[-1]["end"],end)
         else:
             final.append(dict(word=w["word"], start=start, end=end,
-                              segment=int(np.searchsorted([y for x,y in spans],a,side="right"))))
+                              segment=bisect_right(ends,a)))
     if not final or track[-1] < 8:
         raise SystemExit("Too little usable speech. Check the take and selected time range.")
-    if (np.abs(audio.astype(np.int32)) >= 32760).mean() > .0003:
+    clipped = np.count_nonzero(audio >= 32760) + np.count_nonzero(audio <= -32760)
+    if clipped > .0003 * audio.size:
         review.append([0, "audio may be clipped"])
     return spans, final, changes, review
 
 
 def phrases(words, count):
     groups, group = [], []
-    for i,w in enumerate(words):
+    for w in words:
         text = "".join(x["word"] for x in group) + w["word"]
         if group and (len(text.strip()) > 21 or w["start"]-group[-1]["end"] > 11
                       or w["segment"] != group[-1]["segment"]):

@@ -310,7 +310,7 @@ class Studio:
                     activeforeground=ACCENT,selectcolor=BG).grid(row=i//2,column=i%2,sticky="w",pady=4)
         right=panel(main,PANEL)
         right.pack(side="left",expand=True,fill="both")
-        self.defaults={k:v.get() for k,v in self.inputs.items()}
+        self.defaults=self.current_settings()
         self.home=panel(right,PANEL)
         self.home.pack(fill="both",expand=True)
         self.poster_request=0
@@ -361,11 +361,13 @@ class Studio:
         self.tree.tag_configure("B-roll",foreground=PEACH)
         self.tree.tag_configure("stripe",background="#222636")
         self.show_setup=lambda:switch(0)
-        self.show_details=lambda:switch(1)
         self.win.bind("<Control-o>",lambda e:None if self.busy else self.load())
         self.win.bind("<Control-s>",lambda e:None if self.busy else self.save())
         self.win.after(120,self.poll)
         self.win.protocol("WM_DELETE_WINDOW",self.close)
+
+    def current_settings(self):
+        return {key:value.get() for key,value in self.inputs.items()}
 
     def new_reel(self):
         if self.busy or not messagebox.askokcancel("New reel","Return to the start screen? Unsaved changes will be lost."):
@@ -619,7 +621,7 @@ class Studio:
         self.workspace.pack(fill="both",expand=True)
         self.data,self.report=data,path
         self.dirty=False
-        self.settings={k:v.get() for k,v in self.inputs.items()}
+        self.settings=self.current_settings()
         self.review()
         base=str(path)[:-len(".edit.json")]
         self.video=Path(base+".mp4")
@@ -693,7 +695,7 @@ class Studio:
         if not self.data:
             self.status.configure(text="Build or load a plan first.")
             return
-        settings={k:v.get() for k,v in self.inputs.items()}
+        settings=self.current_settings()
         try:
             plan=self.prepared(settings)
         except ValueError as e:
@@ -894,7 +896,7 @@ class Studio:
 
     def command(self,mode):
         args=[sys.executable,"-u",str(ROOT/"engine.py"),"edit","--name",mode]
-        settings={k:v.get() for k,v in self.inputs.items()}
+        settings=self.current_settings()
         if mode!="plan" and self.data:
             plan=self.prepared(settings)
             path=ROOT/".studio"/f"review-{os.getpid()}.json"
@@ -935,7 +937,7 @@ class Studio:
             self.status.configure(text=str(e))
             return
         self.busy=True
-        self.running_settings={k:v.get() for k,v in self.inputs.items()}
+        self.running_settings=self.current_settings()
         self.progress.place(x=0,y=0,relwidth=1,height=3)
         self.progress.start(18)
         self.status.configure(text="Starting local analysis…")

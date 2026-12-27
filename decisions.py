@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from short_timeline import FPS, key, phrases, plan
+from short_timeline import FPS, key, phrases, plan, speech_words
 
 ROOT = Path(__file__).resolve().parent
 PREFS = ROOT / ".studio"
@@ -23,15 +23,15 @@ def tokens(text):
 
 def sentences(transcript):
     current = []
-    for segment in transcript["segments"]:
-        for w in segment.get("words",[]):
-            if current and (w["start"]-current[-1]["end"]>.62 or w["end"]-current[0]["start"]>9):
-                yield current
-                current = []
-            current.append(w)
-            if w["word"].strip().endswith((".", "!", "?", "।")):
-                yield current
-                current = []
+    for w in speech_words(transcript):
+        if current and (w["start"]-current[-1]["end"]>.62 or w["end"]-current[0]["start"]>9):
+            yield current
+            current = []
+        current.append(w)
+        if w["word"].strip().endswith((".", "!", "?", "\u0964")):
+            yield current
+            current = []
+
     if current:
         yield current
 
@@ -41,12 +41,13 @@ def story(transcript, observations):
     for group in sentences(transcript):
         a,b = group[0]["start"],group[-1]["end"]
         text = "".join(w["word"] for w in group).strip()
-        quality = [x["quality"] for x in observations if a<=x["t"]<=b]
+        samples = [x["quality"] for x in observations if a<=x["t"]<=b]
+        quality = float(np.mean(samples)) if samples else .5
         confidence = float(np.mean([w.get("probability",.8) for w in group]))
         score = (1.6*bool(tokens(text)&HOOK)+.9*("?" in text)+.8*bool(re.search(r"\d",text))
-                 +min(len(group)/6,1)+confidence+(float(np.mean(quality)) if quality else .5))
+                 +min(len(group)/6,1)+confidence+quality)
         results.append(dict(start=a,end=b,text=text,score=round(score,3),
-                            quality=round(float(np.mean(quality)),2) if quality else .5,
+                            quality=round(quality,2),
                             confidence=round(confidence,2)))
     return results
 
@@ -78,7 +79,7 @@ def editorial(audio, transcript, observations, seconds, manual, keep, best, tigh
             cuts.append((0,start,"selected opening"))
             reasons.append(f"Start on a strong sentence near {start:.2f}s. Keep subsequent dialogue in order.")
     if tight:
-        words = [w for s in transcript["segments"] for w in s.get("words",[])]
+        words = list(speech_words(transcript))
         for i,w in enumerate(words[1:-1],1):
             if (key(w) in FILLERS and w.get("probability",0)>.7 and
                     w["start"]-words[i-1]["end"]>.12 and words[i+1]["start"]-w["end"]>.12):
@@ -122,6 +123,16 @@ def favorite(report):
     path.write_text(json.dumps(likes[-12:],indent=2),encoding="utf-8")
 
 
+def caption_lane(window, baseline, previous, frame):
+    """Prefer a stable lane that clears the face and moving hands."""
+    risk = max(s.get("face_bottom",.45) for s in window)
+    def cost(y):
+        crossings = sum(any(.09<x<.91 and abs(hy-y)<.095 for x,hy in s.get("hands",[])) for s in window)
+        switch = .17 if previous and abs(y-previous["y"])>.01 and frame-previous["end"]<12 else 0
+        return abs(y-baseline)+switch+max(0,risk+.085-y)*20+.48*crossings/len(window)
+    return min((baseline,.735,.635,.57), key=cost)
+
+
 def arrange(words,spans,style,observations,music_beats,graphics=True):
     groups = phrases(words,style["words"])
     frames = [i for a,b in spans for i in range(a,b)]
@@ -130,7 +141,8 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
     events, headings, lines, callouts = [], [], [], []
     interval = round(FPS*style["shot"])
     last = -interval
-    for n,g in enumerate(groups):
+    baseline = min(.735,max(.57,style["caption_y"]))
+    for g in groups:
         t = g[0]["start"]
         if t>=total:
             continue
@@ -140,14 +152,7 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
         last_frame=frames[min(total-1,g[-1]["end"]+4)]
         window=[s for s in observations if frames[t]<=s["t"]*FPS<=last_frame] or [sample]
         hands = sample.get("hands",[])
-        baseline=min(.735,max(.57,style["caption_y"]))
-        lanes = [baseline,.735,.635,.57]
-        def cost(y):
-            risk=max(s.get("face_bottom",.45) for s in window)
-            crossings=sum(any(.09<x<.91 and abs(hy-y)<.095 for x,hy in s.get("hands",[])) for s in window)
-            switch=.17 if lines and abs(y-lines[-1]["y"])>.01 and t-lines[-1]["end"]<12 else 0
-            return abs(y-baseline)+switch+max(0,risk+.085-y)*20+.48*crossings/len(window)
-        y = min(lanes,key=cost)
+        y = caption_lane(window, baseline, lines[-1] if lines else None, t)
         emphasis = bool(tokens(text)&HOOK or re.search(r"\d|[!?]",text))
         lines.append(dict(frame=t,text=text,y=round(y,3),emphasis=emphasis,
                           end=g[-1]["end"],words=g,source_frame=frames[t]))
