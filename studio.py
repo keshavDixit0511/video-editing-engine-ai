@@ -6,6 +6,7 @@ from copy import deepcopy
 import queue
 import shutil
 import art_direction as art
+import studio_update as updates
 import subprocess
 import sys
 import threading
@@ -23,8 +24,135 @@ MUTED="#aeb9cc"
 ACCENT="#9de4cb"
 
 
+class UpdatePanel:
+    """Keep network activity off Tk's event loop and leave render progress alone."""
+    def __init__(self, studio, bar):
+        self.studio=studio
+        self.updater=updates.Updater(ROOT)
+        self.checking=False
+        self.result=queue.Queue()
+        self.summary=tk.StringVar()
+        self.auto=tk.BooleanVar(value=not self.updater.paused.exists())
+        self.ready=tk.StringVar(value="Updates")
+        self.window=None
+        self.button=tk.Button(bar,textvariable=self.ready,command=self.open,bg=BG,fg=ACCENT,
+                              activebackground=PANEL,activeforeground=TEXT,relief="flat",cursor="hand2")
+        self.button.pack(side="left",padx=10)
+        if self.updater.notice.exists():
+            self.summary.set(self.updater.notice.read_text("utf8"))
+        else:
+            self.summary.set("Automatic checks are on." if self.auto.get() else "Automatic checks are paused.")
+        studio.win.after(1400,self.scheduled)
+        studio.win.after(300,self.poll)
+
+    def scheduled(self):
+        if self.auto.get():
+            self.check(automatic=True)
+        self.studio.win.after(4*60*60*1000,self.scheduled)
+
+    def check(self,automatic=False):
+        if self.checking:
+            return
+        if self.updater.pending.exists():
+            self.summary.set("Restart Studio to apply the pending change.")
+            return
+        self.checking=True
+        self.ready.set("Checking…")
+        self.summary.set("Checking GitHub for changed application files…")
+        def worker():
+            try:
+                result=self.updater.check(automatic=automatic)
+            except updates.UpdateError as error:
+                result=str(error)
+            except Exception as error:
+                result="Update check unavailable. You can keep editing and try again later."
+                try:
+                    self.updater.note(result+" ("+type(error).__name__+")")
+                except OSError:
+                    pass
+            self.result.put(result)
+        threading.Thread(target=worker,daemon=True).start()
+
+    def poll(self):
+        try:
+            text=self.result.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            self.checking=False
+            self.summary.set(text)
+            self.ready.set("Update ready" if self.updater.pending.exists() else "Updates")
+        self.studio.win.after(300,self.poll)
+
+    def toggle(self):
+        if self.checking:
+            self.auto.set(not self.auto.get())
+            self.summary.set("Wait for the current check to finish, then change this setting.")
+            return
+        if self.auto.get():
+            self.updater.paused.unlink(missing_ok=True)
+            self.check()
+        else:
+            self.updater.paused.touch()
+            self.updater.pending.unlink(missing_ok=True)
+            self.ready.set("Updates")
+            self.summary.set("Automatic checks paused. Check now still works.")
+
+    def restart(self,restore=False):
+        if self.checking or self.studio.busy:
+            self.summary.set("Wait for the current check or render to finish.")
+            return
+        if restore and not self.updater.rollback.exists():
+            self.summary.set("No previous version is available yet.")
+            return
+        if not restore and not self.updater.pending.exists():
+            self.summary.set("No update is waiting. Choose Check now.")
+            return
+        action="Restore the previous version and pause automatic updates" if restore else "Apply the update"
+        if not messagebox.askokcancel("Restart Studio",action+" and restart Studio? Save your plan first. Unsaved edits will be lost.",parent=self.window):
+            return
+        if restore:
+            self.updater.request_restore()
+        self.studio.exit_code=updates.RESTART
+        self.studio.close()
+
+    def open(self):
+        if self.window is not None and self.window.winfo_exists():
+            self.window.lift()
+            return
+        pop=self.window=tk.Toplevel(self.studio.win,bg=BG)
+        pop.title("Reels Studio updates")
+        pop.transient(self.studio.win)
+        pop.resizable(False,False)
+        pop.bind("<Escape>",lambda e:pop.destroy())
+        version=self.updater.info()["revision"][:8] or "installer build"
+        self.studio.label(pop,"Updates   /   "+version,16,TEXT,True).pack(anchor="w",padx=20,pady=(16,8))
+        tk.Label(pop,textvariable=self.summary,bg=BG,fg=ACCENT,anchor="w",justify="left",
+                 wraplength=476,height=3).pack(anchor="w",padx=20,fill="x")
+        tk.Checkbutton(pop,text="Automatically download updates from GitHub",variable=self.auto,
+            command=self.toggle,bg=BG,fg=TEXT,selectcolor=PANEL,activebackground=BG,
+            activeforeground=ACCENT).pack(anchor="w",padx=16,pady=(8,2))
+        tk.Label(pop,text="Checks run when Studio opens and every four hours. Downloads apply at the next launch. Your videos stay on this PC.",
+            bg=BG,fg=MUTED,wraplength=470,justify="left").pack(anchor="w",padx=20,pady=(0,14))
+        row=self.studio.panel(pop)
+        row.pack(padx=20,pady=(0,20))
+        for text,fn in [("Check now",self.check),("Restart & update",self.restart),
+                        ("Restore previous",lambda:self.restart(True)),("Log",self.open_log)]:
+            tk.Button(row,text=text,command=fn,relief="flat",cursor="hand2",padx=10,pady=6,
+                      bg=ACCENT if text=="Restart & update" else PANEL,
+                      fg=BG if text=="Restart & update" else TEXT).pack(side="left",padx=3)
+        return pop
+
+    def open_log(self):
+        if self.updater.log.exists():
+            os.startfile(self.updater.log)
+        else:
+            self.summary.set("There are no installation events yet.")
+
+
 class Studio:
     def __init__(self,win):
+        self.exit_code=0
         self.win=win
         for folder in ("raw videos","style reference","export","B-roll","Music","Sound effects","Brand assets"):
             (ROOT/folder).mkdir(exist_ok=True)
@@ -55,7 +183,10 @@ class Studio:
         bar=panel(win)
         bar.pack(fill="x",padx=22,pady=(12,8))
         self.label(bar,"Reels Studio",20,TEXT,True).pack(side="left")
-        self.label(bar,"    /    ON-CAMERA EDITOR",9,ACCENT,True).pack(side="left",pady=(8,0))
+        if updates.managed(ROOT) and "--check" not in sys.argv:
+            self.updates=UpdatePanel(self,bar)
+        else:
+            self.label(bar,"    /    ON-CAMERA EDITOR",9,ACCENT,True).pack(side="left",pady=(8,0))
         self.button(bar,"Open exports",lambda:os.startfile(ROOT/"export")).pack(side="right")
         self.button(bar,"References",lambda:os.startfile(ROOT/"style reference")).pack(side="right",padx=6)
         self.button(bar,"B-roll",lambda:os.startfile(ROOT/"B-roll")).pack(side="right")
@@ -577,3 +708,4 @@ if __name__=="__main__":
         app.destroy()
     else:
         app.mainloop()
+        sys.exit(studio.exit_code)

@@ -1,0 +1,44 @@
+Open Studio.cmd
+engine.cmd
+Edit Short.cmd
+Editing Guide.cmd
+Auto Mix Guide.html
+README.md
+ENGINE_REVIEW.md
+package.json
+package-lock.json
+requirements.txt
+reel.html
+art_direction.py
+decisions.py
+director_fx.py
+editing_guide.py
+engine.py
+local_analysis.py
+quality.py
+reference_library.py
+reference_style.py
+short_edit.py
+short_sound.py
+short_timeline.py
+short_type.py
+short_visuals.py
+studio.py
+studio_pipeline.py
+vision_setup.py
+test_art_direction.py
+test_reference_library.py
+test_short.py
+test_studio.py
+samples/cutaways/reel-film.png
+Auto Mix Screenshots/01-Choose-videos.png
+Auto Mix Screenshots/02-Build-plan.png
+Auto Mix Screenshots/03-Selected-references.png
+Auto Mix Screenshots/04-Why-these.png
+Auto Mix Screenshots/05-Review-edit.png
+Auto Mix Screenshots/06-Preview-export.png
+Auto Mix Screenshots/07-Insert.png
+Auto Mix Screenshots/08-Framing.png
+studio-files.txt
+studio_update.py
+test_updates.py

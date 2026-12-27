@@ -245,6 +245,10 @@ internal sealed class Install
             Directory.GetFileSystemEntries(Root).Length!=0)
             throw new IOException("Setup found an unrelated folder at "+Root+". Move it aside before retrying.");
         Directory.CreateDirectory(Root);
+        bool prior=File.Exists(marker) && File.Exists(At(@".venv\Scripts\python.exe")) &&
+            File.Exists(At(@".tools\node\node.exe")) && File.Exists(At(@".tools\ffmpeg\bin\ffmpeg.exe")) &&
+            File.Exists(At(@"node_modules\hyperframes\bin\hyperframes.mjs")) &&
+            File.Exists(At(@".cache\whisper\base.pt")) && File.Exists(At("studio.py"));
         File.WriteAllText(marker,"Reels Studio for Windows x64");
         using (var gate=new FileStream(At(".setup.lock"),FileMode.OpenOrCreate,FileAccess.Write,FileShare.None))
         using (log=new StreamWriter(LogFile,true,new UTF8Encoding(false)) {AutoFlush=true})
@@ -253,6 +257,26 @@ internal sealed class Install
             {
                 Write("Starting Reels Studio Setup");
                 ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+                if (prior && File.Exists(At(@".updates\installed.json")) && File.Exists(At("studio_update.py")))
+                {
+                    Step(9,"Checking for updates","Keeping your installation and checking GitHub for changes.");
+                    Run(@".venv\Scripts\python.exe","studio_update.py --check-update");
+                    Step(11,"Ready to open Studio","Any updates will be applied when Studio starts.");
+                    return;
+                }
+                if (prior && !File.Exists(At(@".updates\installed.json")) &&
+                    (!File.Exists(At("studio_update.py")) || Directory.Exists(At(@".updates\enable"))))
+                {
+                    Step(1,"Enabling automatic updates","Keeping the existing tools, AI models, and projects.");
+                    using (var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Studio.zip"))
+                        Expand(stream,At(@".updates\enable"),"",null);
+                    Step(10,"Connecting your existing copy","Installing the updater and checking the Studio launcher.");
+                    Run(@".venv\Scripts\python.exe",@".updates\enable\studio_update.py --enable");
+                    Step(11,"Checking your installation","Verifying the updated editor.");
+                    Run(@".venv\Scripts\python.exe","studio.py --check");
+                    Write("Automatic updates enabled without reinstalling dependencies.");
+                    return;
+                }
                 Step(1,"Preparing Studio","Installing the editor, templates and quick-start guide.");
                 using (var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("Studio.zip"))
                     Expand(stream,Root,"",null);
@@ -285,6 +309,7 @@ internal sealed class Install
                 Step(11,"Checking your installation","Testing Studio, the video tools and the downloaded models.");
                 Run(python,"engine.py doctor");
                 Run(python,"studio.py --check");
+                Run(python,"studio_update.py --init");
                 Write("Installation checks passed.");
             }
             catch (Exception ex)

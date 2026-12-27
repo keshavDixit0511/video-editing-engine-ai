@@ -4,7 +4,7 @@ Turn a talking-head recording into a vertical short with your own voice, timed c
 
 **[Download Reels Studio Setup for Windows x64](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe)** · [SHA-256 checksum](https://github.com/keshavDixit0511/video-editing-engine-ai/blob/main/installer/ReelsStudioSetup.exe.sha256)
 
-[One-click setup](#install-on-windows) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Manual install](#manual-install) · [Command line](#other-engine-commands)
+[One-click setup](#install-on-windows) · [Automatic updates](#automatic-updates) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Manual install](#manual-install) · [Command line](#other-engine-commands)
 
 ## Install on Windows
 
@@ -18,11 +18,24 @@ This is an **online installer**. It includes the editor, templates, guide and sa
 
 Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste that path into File Explorer to find `Open Studio.cmd`, `raw videos`, `style reference` and `export`. The private tools don't replace your system's Python, Node.js or FFmpeg. A previous Git clone stays separate. Copy any media you want to reuse into the new installation or select it with **Take** and **Styles**.
 
-- **Interrupted setup** — Use **View log**, check your connection and select **Retry**. You can also close Studio and run the same installer again. Verified tool downloads are reused. The installer updates application files and leaves recordings, user assets, edit plans and exports in place.
-- **Privacy** — Editing a recording runs locally after setup. There is no paid API key. The optional **demo** and text-to-speech commands send the supplied script to Microsoft Edge TTS over the internet.
+- **Interrupted setup** — Use **View log**, check your connection and select **Retry**. You can also close Studio and run the same installer again. Verified tool downloads are reused. Once setup succeeds, running the installer again checks for updates.
+- **Privacy** — Editing a recording runs locally after setup. The updater reads public files from GitHub without uploading your recordings, plans or settings. There is no paid API key. The optional **demo** and text-to-speech commands send the supplied script to Microsoft Edge TTS over the internet.
 - **Removal** — Back up your media, exports, templates and favorites first. Close Studio, remove its shortcut, then remove the dedicated `%LOCALAPPDATA%\ReelsStudio` folder. Shared package caches and the Microsoft runtime may remain.
 
 [Installer source, build and verification notes](https://github.com/keshavDixit0511/video-editing-engine-ai/tree/main/installer#readme)
+
+## Automatic updates
+
+**Already using the first Windows installer?** If there is no **Updates** button next to Reels Studio, finish your export, close Studio and run the [new Windows setup](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe) **once**. It adds the updater to your existing installation and reuses its tools, models and projects. Keep using the same desktop shortcut. New installations include the updater.
+
+1. Open **Reels Studio**. It checks this repository's `main` branch in the background at startup and every four hours while open. If GitHub is unavailable you can keep editing.
+2. When **Update ready** appears, save your work. Close and reopen Studio when convenient, or click **Update ready → Restart & update**. Studio waits for you to restart. It won't interrupt a running export.
+3. Open **Updates** to see the installed commit, select **Check now**, open the update **Log**, or turn automatic downloads off. Turning them off cancels a pending update. You can still check manually.
+4. If an installed change causes problems, save your plan and use **Updates → Restore previous**. This restarts Studio and pauses automatic updates. Turn the checkbox back on when you're ready.
+
+Only changed application files download during a normal update. A change to the Python or Node dependencies can take longer and use additional disk space. Keep the `.updates` folder for recovery. If a check fails during installation, Studio keeps the previous version. Choose **Check now** to retry or wait for a newer push. Your media, references, edit plans, settings and exports stay in place.
+
+Automatic updates trust code published to this repository's `main` branch. Studio checks the repository identity, commit history and file hashes over HTTPS. Updates have no separate publisher signature. Use the checkbox to opt out. Git clones and manual source installs stay under your control. See [publishing updates](installer/README.md#publishing-updates) for maintainer instructions.
 
 ## Manual install
 

@@ -10,21 +10,12 @@ $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.
 if (!(Test-Path -LiteralPath $compiler)) { throw 'Install .NET Framework 4.8 to build the setup program.' }
 
 # Keep a positive file list. Never ship the developer's projects or caches.
-$files = @(
-  'Open Studio.cmd', 'engine.cmd', 'Edit Short.cmd', 'Editing Guide.cmd',
-  'Auto Mix Guide.html', 'README.md', 'ENGINE_REVIEW.md',
-  'package.json', 'package-lock.json', 'requirements.txt', 'reel.html',
-  'art_direction.py', 'decisions.py', 'director_fx.py', 'editing_guide.py',
-  'engine.py', 'local_analysis.py', 'quality.py', 'reference_library.py',
-  'reference_style.py', 'short_edit.py', 'short_sound.py', 'short_timeline.py',
-  'short_type.py', 'short_visuals.py', 'studio.py', 'studio_pipeline.py', 'vision_setup.py',
-  'test_art_direction.py', 'test_reference_library.py', 'test_short.py', 'test_studio.py',
-  'samples/cutaways/reel-film.png', 'Auto Mix Screenshots/01-Choose-videos.png',
-  'Auto Mix Screenshots/02-Build-plan.png', 'Auto Mix Screenshots/03-Selected-references.png',
-  'Auto Mix Screenshots/04-Why-these.png', 'Auto Mix Screenshots/05-Review-edit.png',
-  'Auto Mix Screenshots/06-Preview-export.png', 'Auto Mix Screenshots/07-Insert.png',
-  'Auto Mix Screenshots/08-Framing.png'
-)
+$files = Get-Content -LiteralPath (Join-Path $root 'studio-files.txt')
+foreach ($name in $files) {
+  if ($name -notmatch '^(?:[a-zA-Z][a-zA-Z_0-9]*\.py|(?:Open Studio|engine|Edit Short|Editing Guide)\.cmd|Auto Mix Guide\.html|reel\.html|(?:README|ENGINE_REVIEW)\.md|(?:package|package-lock)\.json|(?:studio-files|requirements)\.txt|(?:Auto Mix Screenshots|samples/cutaways)/[a-zA-Z0-9_-]+\.png)$') {
+    throw "Unexpected application file $name"
+  }
+}
 $iconPath = Join-Path $build 'Studio.ico'
 $bitmap = New-Object System.Drawing.Bitmap 64,64
 $g = [Drawing.Graphics]::FromImage($bitmap)

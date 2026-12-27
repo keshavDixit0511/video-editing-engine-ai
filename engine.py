@@ -13,7 +13,8 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parent
 os.environ.setdefault("MPLCONFIGDIR",str(ROOT/".cache"/"mpl"))
 MODELS = ROOT / ".cache/whisper"
-HF = ["node", ROOT / "node_modules/hyperframes/bin/hyperframes.mjs"]
+NODE_MODULES = Path(os.environ.get("REELS_NODE_MODULES", ROOT / "node_modules"))
+HF = ["node", NODE_MODULES / "hyperframes/bin/hyperframes.mjs"]
 DEMO = "One idea. One voice. Your next reel starts here."
 
 
@@ -117,7 +118,7 @@ def make_project(folder, groups, duration):
             .replace("__TIME__", f"{seconds//60:02}:{seconds%60:02}")
             .replace("__CAPTIONS__", "\n".join(lines)))
     (folder / "index.html").write_text(page, encoding="utf-8")
-    shutil.copyfile(ROOT / "node_modules/gsap/dist/gsap.min.js", folder / "gsap.min.js")
+    shutil.copyfile(NODE_MODULES / "gsap/dist/gsap.min.js", folder / "gsap.min.js")
 
 
 def render(args, script, work):

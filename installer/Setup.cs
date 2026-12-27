@@ -9,7 +9,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Reels Studio Setup")]
 [assembly: AssemblyProduct("Reels Studio")]
 [assembly: AssemblyDescription("Per-user Windows x64 installation for Reels Studio")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 internal sealed class Setup : Form
 {
@@ -175,7 +175,7 @@ internal sealed class Setup : Form
             fill.Width=fill.Parent.ClientSize.Width;
             stage.Text="INSTALLATION COMPLETE";
             heading.Text="Ready for your first reel";
-            message.Text=shortcut ? "Your desktop shortcut is ready. Open Studio and select Take to choose a recording."
+            message.Text=shortcut ? "Open Studio to get started. It checks GitHub for updates and applies them the next time it opens."
                 : "Studio is installed. Windows could not create the shortcut. Use Open Studio.cmd in the install folder.";
             status.Text=install.Root;
             folder.Visible=true;
