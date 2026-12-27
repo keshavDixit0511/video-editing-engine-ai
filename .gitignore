@@ -16,3 +16,7 @@ Sound effects/
 .reels-studio-install
 .setup.lock
 setup.log
+*.pfx
+*.p12
+*.key
+*.pem

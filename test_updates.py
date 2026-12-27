@@ -25,6 +25,9 @@ class Repository:
 
 class UpdateTests(unittest.TestCase):
     def setUp(self):
+        publisher = patch.object(updates, "PUBLISHER", "")
+        publisher.start()
+        self.addCleanup(publisher.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -191,6 +194,46 @@ class UpdateTests(unittest.TestCase):
         self.up.initialize()
         self.up.check(Repository(self.files))
         self.assertFalse(self.up.pending.exists())
+
+    def test_signed_mode_rejects_missing_proof(self):
+        with patch.object(updates, "PUBLISHER", "A"*64):
+            with self.assertRaisesRegex(updates.UpdateError, "Missing publisher"):
+                self.up.check(self.remote)
+            self.assertFalse(self.up.pending.exists())
+
+    def test_signed_update_rechecked_before_activation(self):
+        pin = "A"*64
+        source = ('PUBLISHER = "'+pin+'"\nRELEASE = 2\n').encode()
+        self.remote.files["studio_update.py"] = source
+        proof = b"# Reels Studio SHA256 "+updates.release_digest(self.remote.files).encode()+b"\r\n"
+        self.remote.files[updates.SIGNATURE] = proof
+        self.remote.signature = Mock(return_value=proof)
+        with patch.object(updates, "PUBLISHER", pin), patch.object(updates, "RELEASE", 1), \
+                patch.object(updates, "check_authenticode") as verify:
+            self.up.check(self.remote)
+            self.assertTrue(self.up.pending.exists())
+            (self.up.folder/"release.ps1").write_bytes(b"tampered")
+            self.up.apply_pending()
+            self.assertEqual(self.studio.read_bytes(), self.files["studio.py"])
+            self.up.check(self.remote)
+            self.up.apply_pending()
+            self.assertEqual(self.studio.read_bytes(), b"print(1)\n")
+            self.assertEqual(verify.call_count, 3)
+
+    def test_publisher_mismatch_and_downgrade(self):
+        files = {"studio_update.py": b'PUBLISHER = "'+b"A"*64+b'"\nRELEASE = 1\n'}
+        proof = b"# Reels Studio SHA256 "+updates.release_digest(files).encode()+b"\r\n"
+        with patch.object(updates, "RELEASE", 2), patch.object(updates, "check_authenticode"):
+            with self.assertRaisesRegex(updates.UpdateError, "older signed"):
+                updates.verify_release(proof, files)
+            with self.assertRaisesRegex(updates.UpdateError, "does not match"):
+                updates.verify_release(proof, dict(files, extra=b"unsafe"))
+        process = Mock(returncode=0, stdout=b"B"*64)
+        with patch.object(updates, "PUBLISHER", "A"*64), \
+                patch.object(updates.subprocess, "run", return_value=process), \
+                patch.dict(updates.os.environ, SystemRoot="Windows"):
+            with self.assertRaisesRegex(updates.UpdateError, "publisher"):
+                updates.check_authenticode(self.studio)
 
     def test_no_auto_update_for_development_checkout(self):
         (self.root/".git").mkdir()

@@ -18,6 +18,10 @@ REPO = "keshavDixit0511/video-editing-engine-ai"
 REPO_ID = 1513503889
 API = "https://api.github.com/repos/" + REPO
 BASE = "2cb801ca1e66c0ac3b130ee24ad4fc4eea1deb49"
+# Set the public SHA-256 certificate fingerprint and increment for each signed release.
+PUBLISHER = ""
+RELEASE = 0
+SIGNATURE = "installer/ReelsStudioUpdate.ps1"
 BASE_TREE = "f0fd6fce95bcef0a03d5827873cde85423d7750f"
 MANIFEST = "studio-files.txt"
 RESTART = 73
@@ -61,6 +65,46 @@ def app_bytes(path):
     """Compare text in Git's LF representation, including Windows checkout builds."""
     data = path.read_bytes()
     return data if path.suffix.lower() == ".png" else data.replace(b"\r\n", b"\n")
+
+
+def release_digest(files):
+    """Bind each relative path to its SHA-256 content hash, independent of checkout EOLs."""
+    index = {n: hashlib.sha256(data).hexdigest() for n, data in files.items()}
+    return hashlib.sha256(json.dumps(index, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def check_authenticode(path):
+    # PowerShell inspects the signature as data. Never invoke the downloaded script.
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    command = """
+$ErrorActionPreference='Stop'
+$s=Get-AuthenticodeSignature -LiteralPath $env:REELS_SIGNATURE
+if ($s.Status -ne 'Valid' -or !$s.TimeStamperCertificate) { exit 1 }
+[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($s.SignerCertificate.RawData)).Replace('-','')
+"""
+    result = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", command],
+                            env=dict(os.environ, REELS_SIGNATURE=str(path)), capture_output=True,
+                            timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if (result.returncode or not re.fullmatch("[A-F0-9]{64}", PUBLISHER)
+            or result.stdout.strip() != PUBLISHER.encode()):
+        raise UpdateError("Windows could not verify the expected publisher and timestamp.")
+
+
+def verify_release(signature, files):
+    expected = b"# Reels Studio SHA256 " + release_digest(files).encode()
+    if signature.partition(b"\r\n")[0] != expected:
+        raise UpdateError("The publisher manifest does not match this update.")
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "Release.ps1"
+        path.write_bytes(signature)
+        check_authenticode(path)
+    # The release number is part of the signed updater source.
+    source = files["studio_update.py"]
+    version = re.search(rb"(?m)^RELEASE = ([0-9]+)$", source)
+    if not version or int(version[1]) < RELEASE:
+        raise UpdateError("Refusing an older signed release.")
+    if not re.search(rb'(?m)^PUBLISHER = "[A-F0-9]{64}"$', source):
+        raise UpdateError("Refusing an update that disables publisher verification.")
 
 
 def inventory(data):
@@ -132,6 +176,10 @@ class GitHub:
                  if item["type"] == "blob" and item["mode"] in ("100644", "100755")
                  and 0 <= item.get("size", -1) <= LIMIT}
         return blobs
+
+    def signature(self, revision):
+        return self.read("https://raw.githubusercontent.com/{}/{}/{}".format(
+            REPO, identifier(revision), SIGNATURE), 128 * 1024)
 
     def download(self, revision, name):
         url = "https://raw.githubusercontent.com/{}/{}/{}".format(
@@ -252,8 +300,19 @@ class Updater:
             current["revision"] = revision
             store(self.state, current)
             return "Studio is up to date."
+        if PUBLISHER:
+            if SIGNATURE not in tree:
+                raise UpdateError("Missing publisher signature. Waiting for a signed release.")
+            signature = remote.signature(revision)
+            self.verify_candidate(current["files"], wanted, signature)
+            atomic(self.folder / "release.ps1", signature)
         store(self.pending, dict(revision=revision, files=wanted))
         return "Update " + revision[:8] + " is ready. Restart Studio to apply it."
+
+    def verify_candidate(self, before, after, signature):
+        files = {n: (app_bytes(self.target(n)) if before.get(n) == digest else self.retrieve(digest))
+                 for n, digest in after.items()}
+        verify_release(signature, files)
 
     def environment(self, state):
         """Select the dependency set belonging to this revision, retaining the old one for rollback."""
@@ -349,6 +408,8 @@ class Updater:
                     raise UpdateError("Locally modified file kept: " + name)
                 self.remember(data, before["files"][name])
         if not restoring:
+            if PUBLISHER:
+                self.verify_candidate(before["files"], after["files"], (self.folder / "release.ps1").read_bytes())
             self.dependencies(before, after, changes)
         store(self.journal, {"old": before, "changes": changes})
         try:

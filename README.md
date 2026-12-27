@@ -35,7 +35,7 @@ Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste 
 
 Only changed application files download during a normal update. A change to the Python or Node dependencies can take longer and use additional disk space. Keep the `.updates` folder for recovery. If a check fails during installation, Studio keeps the previous version. Choose **Check now** to retry or wait for a newer push. Your media, references, edit plans, settings and exports stay in place.
 
-Automatic updates trust code published to this repository's `main` branch. Studio checks the repository identity, commit history and file hashes over HTTPS. Updates have no separate publisher signature. Use the checkbox to opt out. Git clones and manual source installs stay under your control. See [publishing updates](installer/README.md#publishing-updates) for maintainer instructions.
+Automatic updates trust code published to this repository's `main` branch. Studio checks the repository identity, commit history and file hashes over HTTPS. The current release is unsigned. [Publisher signing instructions](installer/README.md#publisher-signing) are available for maintainers. Use the checkbox to opt out. Git clones and manual source installs stay under your control. See [publishing updates](installer/README.md#publishing-updates) for maintainer instructions.
 
 ## Manual install
 
