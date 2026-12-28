@@ -6,6 +6,9 @@ from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 
 import motion
+import tracks
+import render_compute
+import render_resume
 import cv2
 import numpy as np
 
@@ -87,6 +90,12 @@ class Camera:
         zoom *= np.clip((.45-size)/.16,.12,1)
         # Overscan a whip so the camera travels within the recorded image.
         scale = max(W/self.w,H/self.h)*(1+zoom+(.14*power if kind=="whip" else 0))
+        stabilizer=getattr(self,"stabilizer",None)
+        if stabilizer:
+            sx,sy=stabilizer.update(frame,i,jump)
+            scale*=1.055
+            x-=sx
+            y-=sy
         dx = float(np.clip(W*.5-x*self.w*scale, W-self.w*scale,0))
         dy = float(np.clip(H*.34-y*self.h*scale, H-self.h*scale,0))
         if kind=="whip" and distance < 6:
@@ -95,7 +104,10 @@ class Camera:
         canvas=getattr(self,"canvas",(W,H))
         if canvas[0]!=W:
             camera*=canvas[0]/W
-        out = cv2.warpAffine(frame,camera,canvas,flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+        if getattr(self,"compute",None) and "crop" in self.compute.enabled:
+            out=self.compute.run("crop",cv2.warpAffine,frame,camera,canvas,None,cv2.INTER_LINEAR,cv2.BORDER_REPLICATE)
+        else:
+            out=cv2.warpAffine(frame,camera,canvas,flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
         if power > .08:
             if kind=="whip":
                 out = cv2.blur(out,(1+2*int(24*power),1))
@@ -138,15 +150,18 @@ class Camera:
             elif abs(self.hairline-edge)>18:
                 self.hairline+=float(np.clip((edge-self.hairline)*.15,-4,4))
         top = int(np.clip(self.hairline-height*.82,122,485)+48*(1-entry))
+        self.title_box=(left,top,left+width,top+height)
+        ratio=frame.shape[1]/W
+        left,top,width,height=[round(v*ratio) for v in (left,top,width,height)]
         if (getattr(self,"title_source",None) is not title or
                 self.title_shape.shape!=(height,width)):
             self.title_source=title
             self.title_shape=cv2.resize(title,(width,height),interpolation=cv2.INTER_LINEAR)
-            self.shadow=cv2.GaussianBlur(self.title_shape,(19,19),6).astype("float32")/255
+            self.shadow=cv2.GaussianBlur(self.title_shape,(0,0),6*ratio).astype("float32")/255
         shape=self.title_shape
         if getattr(self,"matte_input",None) is not alpha:
             self.matte_input=alpha
-            self.matte=cv2.resize(alpha,(W,H),dst=getattr(self,"matte",None))
+            self.matte=cv2.resize(alpha,frame.shape[1::-1],dst=getattr(self,"matte",None))
         matte = self.matte[top:top+height,left:left+width]
         bg = 1-np.clip((matte-.15)/.68,0,1)
         # When there is no headroom, omit an unreadable title. The full
@@ -157,17 +172,11 @@ class Camera:
         elif visible<.56:
             self.hide=True
         if self.hide:
+            self.title_box=None
             self.misses += 1
             self.mask_frames -= 1
             return
-        self.title_box=(left,top,left+width,top+height)
         shadow=self.shadow
-        if frame.shape[1]!=W:
-            scale=frame.shape[1]/W
-            left,top,width,height=[round(v*scale) for v in (left,top,width,height)]
-            shape=cv2.resize(shape,(width,height))
-            shadow=cv2.resize(shadow,(width,height))
-            bg=cv2.resize(bg,(width,height))
         region=frame[top:top+height,left:left+width]
         # OpenCV processes packed pixels in one pass. Keep the original float32
         # operation order and NumPy's final truncation to uint8.
@@ -237,6 +246,9 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
     if interpolate:
         repeats=1
     decode_rate=rate/repeats
+    segments=None
+    if not preview and decision.get("recover",True) and len(schedule_rows)>=9*rate:
+        segments=render_resume.Segments(work,source,start,decision,style,encoder,fx,schedule_rows)
     indices,select=decode_indices(schedule_rows,repeats)
     needed=indices[-1]+1
     conversion=f"fps={decode_rate}:start_time=0,scale={w}:{h},setsar=1,tpad=stop_mode=clone:stop_duration=0.5"
@@ -260,6 +272,8 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
               "-c:a","aac","-b:a","160k","-movflags","+faststart","short.mp4"]
     with ExitStack() as ctx:
         ctx.callback(fx.close)
+        layers=tracks.Layers(decision)
+        ctx.callback(layers.close)
         mp=face=person=None
         if not decision.get("model_free"):
             import mediapipe as mp
@@ -271,6 +285,11 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                 person = ctx.enter_context(v.ImageSegmenter.create_from_model_path(str(CACHE/"person.tflite")))
         camera = Camera(mp,face,person,(h,w),style)
         camera.canvas=canvas
+        camera.stabilizer=render_compute.Stabilizer() if decision.get("stabilize") else None
+        benchmark=decision.get("benchmark-gpu") and encoder=="nvenc" and not preview
+        camera.compute=fx.compute=render_compute.Compute(benchmark,canvas)
+        if benchmark:
+            decode=render_compute.decoder(decode)
         def detect(small):
             boxes=[]
             for item in face.detect(picture(mp,small)).detections:
@@ -280,20 +299,38 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
         tracking=FaceTrack(detect)
         region=RegionTracker(decision.get("track_keys",[]))
         text=Captions(ctx,work,tiles,decision,style)
+        begin=0
+        if segments:
+            segments.lock(ctx)
+            begin=segments.bind((camera,tracking,region,text,fx,camera.stabilizer))
+            if begin:
+                indices,select=decode_indices(schedule_rows[begin:],repeats)
+                decode[decode.index("-vf")+1]=conversion+select
+                decode[decode.index("-frames:v")+1]=str(indices[-1]+1)
+            segments.start(encode[:encode.index("pipe:0")+1]+["-vf",",".join(filters),*codec])
+            ctx.callback(segments.close)
         dec = ctx.enter_context(subprocess.Popen(decode,stdout=subprocess.PIPE))
-        enc = ctx.enter_context(subprocess.Popen(encode,stdin=subprocess.PIPE,cwd=work))
+        enc = None if segments else ctx.enter_context(subprocess.Popen(encode,stdin=subprocess.PIPE,cwd=work))
         pause=os.environ.get("REELS_PAUSE")
         pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix="frame-io")
         source_frames=prefetched(dec.stdout,indices,w,h,pool)
         writing=None
         last_shot=None
+        if begin:
+            prev_t=schedule_rows[begin-1][1]
+            last_shot=next((s for s in decision["cutaways"] if s["frame"]<=prev_t<s["end"]),None)
         try:
-            for i,(_,t,source_tick,jump) in enumerate(schedule_rows):
+            for i,(_,t,source_tick,jump) in enumerate(schedule_rows[begin:],begin):
                 if pause and os.path.isfile(pause):
                     print("Render paused. Click Resume to continue.",flush=True)
                     while os.path.isfile(pause):
                         time.sleep(.25)
-                frame=next(source_frames)
+                try:
+                    frame=next(source_frames)
+                except SystemExit as error:
+                    if "-hwaccel" in decode:
+                        raise EncodingError("Hardware decoding failed.") from error
+                    raise
                 event=min(events,key=lambda e:abs(e["frame"]-t),default=None)
                 n=int(t)
                 z=zoom[n]+(zoom[min(n+1,total-1)]-zoom[n])*(t-n)
@@ -307,30 +344,29 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                         break
                 shot=next((s for s in decision["cutaways"] if s["frame"]<=t<s["end"]),None)
                 frame=fx.apply(frame,t,source_tick,event)
+                overlays=layers.paint(frame,i)
                 faces=tracking.update(frame,t,jump or shot is not last_shot) if face else [(198,304,882,1040)]
                 tracked=region.update(frame,t,jump or shot is not last_shot)
                 last_shot=shot
                 occupied=[camera.title_box] if camera.title_box else []
+                occupied.extend(overlays)
                 occupied.extend(tracked)
                 occupied.extend(decision.get("protected_boxes",[]))
                 if decision.get("area_keys"):
                     occupied.append(tuple(round(v) for v in motion.key_value(decision["area_keys"],t,[])))
-                if canvas[0]==W or not (fx.logo is not None or decision["callouts"]):
-                    fx.graphics(frame,t,source_tick,faces+occupied,shot)
-                else:
-                    proxy=cv2.resize(frame,(W,H),interpolation=cv2.INTER_AREA)
-                    fx.graphics(proxy,t,source_tick,faces+occupied,shot)
-                    for box in fx.occupied:
-                        l,top,r,b=map(int,box)
-                        x,y,right,bottom=[round(v*canvas[0]/W) for v in box]
-                        frame[y:bottom,x:right]=cv2.resize(proxy[top:b,l:r],(right-x,bottom-y))
+                fx.graphics(frame,t,source_tick,faces+occupied,shot)
                 occupied.extend(fx.occupied)
                 text.paint(frame,t,faces,fx.hand_boxes,occupied,i)
                 if preview:
                     frame=cv2.resize(frame,(540,960),interpolation=cv2.INTER_AREA)
                 if writing is not None:
                     writing.result()
-                writing=pool.submit(enc.stdin.write,np.ascontiguousarray(frame))
+                sink=segments.proc if segments else enc
+                writing=pool.submit(sink.stdin.write,np.ascontiguousarray(frame))
+                if segments and i+1==segments.next:
+                    writing.result()
+                    writing=None
+                    segments.checkpoint()
                 if i%90==0:
                     print(f"Rendering {i}/{len(schedule_rows)} frames",flush=True)
             if writing is not None:
@@ -338,13 +374,20 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
         finally:
             # Complete pending IO before closing either pipe, including error paths.
             pool.shutdown(wait=True)
-            enc.stdin.close()
+            if enc:
+                enc.stdin.close()
             dec.stdout.close()
-        if enc.wait():
+        if segments:
+            segments.finish()
+        elif enc.wait():
             raise EncodingError("FFmpeg encoder exited early.")
-        if dec.wait() or text.checked!=decision["render_frames"]:
+        if dec.wait() and "-hwaccel" in decode:
+            raise EncodingError("Hardware decoding stopped.")
+        if dec.returncode or text.checked!=decision["render_frames"]:
             raise SystemExit("Video assembly failed. No new files exported.")
-    return dict(tracking_stops=region.failures,frames=text.checked,unstable_captions=sorted(text.unstable),corrections=text.corrections(),layout_checks=text.checked,caption_positions=text.adjustments,
+    return dict(gpu_operations=sorted(camera.compute.enabled),gpu_comparison=camera.compute.metrics,
+                decoder="cuda" if "-hwaccel" in decode else "software",hidden_cards=getattr(fx,"hidden_cards",0),
+                resumed_frames=begin,segments=segments,tracking_stops=region.failures,frames=text.checked,unstable_captions=sorted(text.unstable),corrections=text.corrections(),layout_checks=text.checked,caption_positions=text.adjustments,
                 unplaced_frames=text.hidden,tracking_fallback_frames=tracking.missing,tracking_detections=tracking.detections,
                 encoder=encoder,cutaway_frames=fx.count,detected_faces=camera.seen, face_checks=camera.probes,
                 masked_frames=camera.mask_frames, mask_misses=camera.misses,

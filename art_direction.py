@@ -81,7 +81,7 @@ def arrange_graphics(plan, speaker=""):
     # Leave a clean, uninterrupted reading window in the first eight seconds.
     occupied = [(s["frame"],s["end"]) for s in shots]
     occupied += [(h["frame"],h["end"]) for h in plan["titles"] if h["end"]>h["frame"]]
-    occupied += [(c["frame"],c["frame"]+29) for c in plan["callouts"]]
+    occupied += [(c["frame"],c.get("end",c["frame"]+29)) for c in plan["callouts"]]
     start = 4
     for a,b in sorted(occupied)+[(total,total)]:
         if start > 8*FPS:

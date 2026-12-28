@@ -129,7 +129,7 @@ def captions(work,groups,profile,duration,lines_plan=None,speaker=None,plan=None
     rgb=profile["accent"]
     lift=max(0,152-sum(a*b for a,b in zip(rgb,(.2126,.7152,.0722))))
     color="".join(f"{min(255,round(x+lift)):02X}" for x in reversed(rgb))
-    border=0 if look=="editorial" else 5
+    border=0 if look=="editorial" else 7 if profile.get("strong_outline") else 5
     # Rasterize one transparent tile per distinct word highlight. The compositor
     # places these at the real output frame rate without ASS time quantization.
     tiles=[]
@@ -180,7 +180,7 @@ def captions(work,groups,profile,duration,lines_plan=None,speaker=None,plan=None
     return tiles
 
 
-def title_masks(work, profile, selected):
+def title_masks(work, profile, selected, canvas=1080):
     """Rasterize each visible planned title once for the entire animation."""
     titles = [item for item in selected if item["end"] > item["frame"]]
     if not titles:
@@ -197,11 +197,13 @@ def title_masks(work, profile, selected):
             size = min(size,200)
         ass += event(i*FPS,(i+1)*FPS,rf"\an5\pos(540,200)\q2\fs{size}{italic}",safe(word))
     (work/"titles.ass").write_text(ass,encoding="utf-8-sig")
+    w=max(1080,canvas)
+    h=round(w*400/1080)
     data = subprocess.check_output(["ffmpeg","-v","error","-f","lavfi","-i",
-        "color=black:s=1080x400:r=1","-vf","ass=titles.ass","-frames:v",str(len(titles)),
+        f"color=black:s={w}x{h}:r=1","-vf","ass=titles.ass","-frames:v",str(len(titles)),
         "-pix_fmt","gray","-f","rawvideo","pipe:1"],cwd=work)
     result = []
-    for item,image in zip(titles,np.frombuffer(data,np.uint8).reshape(len(titles),400,1080)):
+    for item,image in zip(titles,np.frombuffer(data,np.uint8).reshape(len(titles),h,w)):
         ys,xs = np.where(image>20)
         if len(ys):
             mask = image[ys.min():ys.max()+1,xs.min():xs.max()+1].copy()

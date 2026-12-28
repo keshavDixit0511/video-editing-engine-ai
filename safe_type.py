@@ -133,13 +133,14 @@ class FaceTrack:
         return [(int(4*a-48),int(4*b-76),int(4*c+48),int(4*d+74)) for a,b,c,d in self.boxes]
 
 
-def read_tile(pipe):
-    data=pipe.read(1080*420*4)
-    if len(data)!=1080*420*4:
+def read_tile(pipe,width=1080):
+    height=round(420*width/1080)
+    data=pipe.read(width*height*4)
+    if len(data)!=width*height*4:
         raise SystemExit("Caption rendering failed. Check FFmpeg and local fonts.")
-    tile=np.frombuffer(data,np.uint8).reshape(420,1080,4)
+    tile=np.frombuffer(data,np.uint8).reshape(height,width,4)
     x,y,w,h=cv2.boundingRect(tile[:,:,3].copy())
-    if not w or not h or x==0 or y==0 or x+w>=1080 or y+h>=420:
+    if not w or not h or x==0 or y==0 or x+w>=width or y+h>=height:
         raise SystemExit("Text does not fit. Split the caption or shorten the speaker name.")
     return tile[y:y+h,x:x+w].copy()
 
@@ -159,15 +160,17 @@ def draw(frame,tile,box,scale=1,opacity=1):
 
 class Captions:
     def __init__(self,stack,work,tiles,plan,style):
+        self.width=max(1080,plan.get("render_size",[1080])[0])
+        self.scale=1080/self.width
         cmd=["ffmpeg","-nostdin","-v","error","-filter_threads","1","-f","lavfi","-i",
-             "color=black@0:s=1080x420:r=1,format=bgra","-vf","ass=words.ass:alpha=1",
+             f"color=black@0:s={self.width}x{round(420/self.scale)}:r=1,format=bgra","-vf","ass=words.ass:alpha=1",
              "-frames:v",str(len(tiles)),"-pix_fmt","bgra","-f","rawvideo","pipe:1"]
         if tiles:
             proc=stack.enter_context(subprocess.Popen(cmd,cwd=work,stdout=subprocess.PIPE))
             self.pipe=proc.stdout
             stack.callback(self.pipe.close)
         self.speaker=plan.get("lower_third")
-        self.name=read_tile(self.pipe) if self.speaker else None
+        self.name=read_tile(self.pipe,self.width) if self.speaker else None
         self.name_center=None
         self.tiles=tiles
         self.index=int(bool(self.speaker))-1
@@ -203,14 +206,14 @@ class Captions:
         blocked=faces+occupied
         while self.index+1<len(self.tiles) and t>=self.tiles[self.index+1][0]:
             self.index+=1
-            self.tile=read_tile(self.pipe)
+            self.tile=read_tile(self.pipe,self.width)
         if self.index>=0 and self.tiles[self.index] and t<self.tiles[self.index][1]:
             _,_,target,group,start,end=self.tiles[self.index]
             if group!=self.group:
                 self.coords=self.preferred.get(str(group))
                 self.group=group
             tile=self.tile
-            h,w=tile.shape[:2]
+            h,w=(round(n*self.scale) for n in tile.shape[:2])
             info=self.history.setdefault(group,dict(w=0,h=0,target=target,blocks=set()))
             info["w"]=max(w,info["w"])
             info["h"]=max(h,info["h"])
@@ -232,6 +235,10 @@ class Captions:
                 scale={"focus":1-.12*ease,"bounce":1-.18*abs(np.cos(5*phase))*ease,
                        "lift":1-.05*ease,"slide":1-.08*ease,"drift":1-.035*(end-t)/max(1,end-start),
                        "pop":1-.14*(1-phase)**3}.get(motion,1)
+                if motion=="pulse":
+                    scale=.94+.06*np.sin(np.pi*phase)
+                elif motion=="settle":
+                    scale=1-.22*ease
                 if motion in ("slide","lift"):
                     # Keep the animated entrance inside the checked rectangle.
                     dx=int((r-x)*(1-scale)) if motion=="slide" else 0
@@ -243,7 +250,7 @@ class Captions:
             else:
                 self.hidden+=1
         if self.speaker and self.speaker["frame"]<=t<self.speaker["end"]:
-            h,w=self.name.shape[:2]
+            h,w=(round(n*self.scale) for n in self.name.shape[:2])
             anchor=self.name_center or (68+w//2,1500-(h+1)//2)
             box=place(w,h,.73,blocked,hands,anchor)
             if box:

@@ -16,6 +16,8 @@ from local_analysis import offline, signature, transcribe
 import manual_media
 import motion
 import accents
+import tracks
+import presets
 import quality
 import render_clock
 import reference_library
@@ -28,6 +30,12 @@ ROOT=Path(__file__).resolve().parent
 
 
 def validate(plan,style,audio,assets):
+    try:
+        tracks.validate(plan.get("tracks",[]))
+        if not 0<=plan.get("base_volume",100)<=200:
+            raise ValueError("Main volume must be 0 to 200%.")
+    except (ValueError,KeyError,TypeError) as error:
+        raise SystemExit(f"Check Tracks — {error}") from error
     spans=plan["spans"]
     total=plan["frames"]
     if (not spans or not 1<=total<=5400 or sum(b-a for a,b in spans)!=total
@@ -72,6 +80,13 @@ def validate(plan,style,audio,assets):
             if count==5 and not (0<=key[1]<key[3]<=1080 and 0<=key[2]<key[4]<=1920):
                 raise SystemExit("Invalid protection keyframe.")
     for item in plan["callouts"]:
+        if "card" in item:
+            kind=item.get("category")
+            label=item.get("label","")
+            if (kind not in presets.TEXT or (item["card"],item.get("palette")) not in presets.CATEGORIES[kind]
+                    or not 0<=item["frame"]<item["end"]<=total or not 0<len(label)<=44
+                    or (kind=="Statistic" and not (label.rstrip("%").isdecimal() and int(label.rstrip("%"))<=100))):
+                raise SystemExit("Check the card template and timing.")
         if "shape" in item and not (item["shape"] in accents.SHAPES and item.get("color") in accents.COLORS
                 and item.get("entry") in accents.ENTRIES and item.get("slot") in accents.SLOTS
                 and 0<=item["frame"]<total):
@@ -115,7 +130,7 @@ def render_view(plan,notes):
     if changed:
         result.pop("caption_anchors",None)
         result["titles"]=[t for t in plan["titles"] if t.get("custom") or t.get("caption_frame",t["frame"]) not in changed]
-        result["callouts"]=[c for c in plan["callouts"] if "shape" in c or c["frame"] not in changed]
+        result["callouts"]=[c for c in plan["callouts"] if "shape" in c or ("card" in c and not c.get("linked")) or c["frame"] not in changed]
         result["cutaways"]=[c for c in plan["cutaways"] if c.get("reason")=="manual" or c["frame"] not in changed]
         notes.append("Removed cut words and suppressed automatic graphics linked to changed captions.")
     return result
@@ -222,13 +237,15 @@ def process(args,work,report,refs,cuts,fixes,meter):
         plan["music_offset"]=offset
         if not args.no_broll:
             plan["cutaways"]=director_fx.cutaways(args.broll,plan,work)
+        if getattr(args,"polish",False):
+            story["notes"].append(presets.polish(plan,style,observations))
         plan["grade"]=None if args.no_grade else director_fx.grade(observations,style)
         for hook in story["hook_options"]:
             for field in ("start","end"):
                 hook[field]=round(hook[field]+args.start,3)
         if sum(s["turn"] for s in observations)>len(observations)*.22:
             review.append([0,"Frequent head turns. Review framing."])
-        controls={"model-free":model_free,"preset":args.preset,"motion":args.motion,"grade":args.grade,"font":args.font,
+        controls={"polish":getattr(args,"polish",False),"model-free":model_free,"preset":args.preset,"motion":args.motion,"grade":args.grade,"font":args.font,
                   "language":args.language or "auto","pace":args.pace,"remove":", ".join(args.remove),
                   "fix":", ".join(args.fix),"no-broll":args.no_broll,"no-titles":args.no_titles,
                   "tight":args.tight,"best":args.best}
@@ -251,6 +268,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
     plan["allow_silence"]=silent and not music
     validate(plan,style,audio,args.broll)
     plan["interpolate"]=args.interpolate or plan.get("interpolate",False)
+    for key in ("benchmark-gpu","stabilize"):
+        plan[key]=getattr(args,key.replace("-","_"),False) or plan.get(key,False)
     plan["ramp"]=args.ramp or plan.get("ramp",False)
     render_clock.configure(plan,video,args.fps,args.width,args.preview,args.precise_preview)
     report["output_seconds"]=round(render_clock.shifted(plan,plan["frames"])/tl.FPS,5)
@@ -289,18 +308,26 @@ def process(args,work,report,refs,cuts,fixes,meter):
         tl.audio_edit(work/"edit.wav",audio,plan["spans"])
         short_sound.mix(ROOT,work,plan,music,args.music_db,not args.no_clean,args.sfx)
         render_clock.trim_audio(plan,work/"mix.wav")
+        plan.pop("track_notes",None)
+        tracks.audio(plan,work/"mix.wav")
         tiles=short_type.captions(work,groups,style,duration,plan["captions"],plan.get("lower_third"),plan)
-        titles=short_type.title_masks(work,style,plan["titles"])
+        titles=short_type.title_masks(work,style,plan["titles"],plan["render_size"][0])
         attempt=quality.encoder(args.cpu)
         repaired=False
+        resumed=0
         while True:
             fx=director_fx.Effects(plan,args.broll,style,observations)
             print("Rendering with",attempt,flush=True)
             try:
                 stats=short_visuals.frames(work,take,args.start,dims,titles,style,plan,fx,attempt,args.preview,tiles)
+                resumed+=stats.get('resumed_frames',0)
+                stats['resumed_frames']=resumed
+                segments=stats.pop("segments",None)
                 corrections=stats.pop("corrections")
                 # One bounded correction pass. Reuse anchors for later previews and exports.
                 if corrections and not repaired:
+                    if segments:
+                        segments.clear()
                     plan.setdefault("caption_anchors",{}).update(corrections)
                     print("Stabilizing caption placement across the shot",flush=True)
                     repaired=True
@@ -314,6 +341,11 @@ def process(args,work,report,refs,cuts,fixes,meter):
                 print("Hardware encoder stopped. Retrying with software encoding.",flush=True)
         target=work/"short.mp4"
         stats.update(quality.verify(target,plan,args.preview))
+        stats["issues"].extend(dict.fromkeys(plan.get("track_notes",[])))
+        if segments:
+            segments.clear()
+        if stats["hidden_cards"]:
+            stats["issues"].append(f"Template hidden on {stats['hidden_cards']} frames to protect the subject.")
         if stats["tracking_stops"]:
             stats["issues"].append("Region tracking stopped at a cut or lost detail. The last box was held. Add another tracking box.")
         if stats["detected_faces"]<.65*stats["face_checks"]:

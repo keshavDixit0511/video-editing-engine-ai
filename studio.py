@@ -190,6 +190,7 @@ class Studio:
         self.report=None
         self.video=None
         self.data=None
+        self.preview_cache={}
         self.editor=timeline_tools.Timeline(self,ROOT)
         self.inputs={}
         self.buttons=[]
@@ -319,7 +320,8 @@ class Studio:
         toggles.pack(fill="x",padx=12,pady=6)
         for i,(k,title) in enumerate([("best","Find opening"),("tight","Trim fillers"),("sfx","Sound effects"),
                             ("no-broll","Skip B-roll"),("no-titles","Hide titles"),("mute","No music"),
-                            ("interpolate","Smooth FPS"),("ramp","B-roll ramp"),("model-free","Skip models")]):
+                            ("interpolate","Smooth FPS"),("ramp","B-roll ramp"),("model-free","Skip models"),
+                            ("benchmark-gpu","Test GPU"),("stabilize","Stabilize"),("polish","Auto polish")]):
             v=self.inputs[k]=tk.BooleanVar()
             tk.Checkbutton(toggles,text=title,variable=v,bg=PANEL,fg=TEXT,activebackground=PANEL,
                     activeforeground=ACCENT,selectcolor=BG).grid(row=i//2,column=i%2,sticky="w",pady=4)
@@ -347,17 +349,19 @@ class Studio:
         self.why_button.pack(side="right")
         self.button(header,"+ Insert",self.insert,True).pack(side="right",padx=6)
         self.button(header,"Save plan",self.save).pack(side="right")
-        self.summary=self.label(right,"",10,MUTED)
-        self.summary.pack(anchor="w",padx=14)
+        summary_row=panel(right,PANEL)
+        summary_row.pack(fill="x",padx=14)
+        self.summary=self.label(summary_row,"",10,MUTED)
+        self.summary.pack(side="left")
         controls=panel(right,PANEL)
         controls.pack(fill="x",padx=14,pady=(5,0))
-        for title,fn in [("Undo",self.editor.undo),("Redo",lambda:self.editor.undo(True)),
+        for title,fn in [("Tracks",self.open_tracks),("Library",self.open_styles),("Undo",self.editor.undo),("Redo",lambda:self.editor.undo(True)),
                          ("+ Text",self.editor.add_text),("Art",self.editor.art),("FX",self.editor.effect),("Zoom",self.editor.zoom_key),("−",lambda:self.editor.magnify(.5)),
                          ("+",lambda:self.editor.magnify(2)),("Recover",self.editor.recover)]:
             button=self.button(controls,title,fn)
-            button.configure(padx=5)
+            button.configure(padx=4,font=("Segoe UI",9))
             button.pack(side="left",padx=(0,4))
-        self.cursor=self.label(controls,"",9,MINT)
+        self.cursor=self.label(summary_row,"",9,MINT)
         self.cursor.pack(side="right")
         self.timeline=tk.Canvas(right,height=113,bg=BG,bd=0,highlightthickness=0)
         self.timeline.pack(fill="x",padx=14,pady=(10,7))
@@ -431,6 +435,9 @@ class Studio:
         recent=sorted((ROOT/"export").glob("*.edit.json"),key=lambda path:path.stat().st_mtime,reverse=True)[:3]
         if self.editor.path.is_file():
             recent=[self.editor.path,*recent[:2]]
+        pending=ROOT/".studio"/"Resume export.edit.json"
+        if pending.is_file():
+            recent=[pending,*recent[:2]]
         if recent:
             shelf=self.panel(p,PANEL)
             shelf.pack(side="bottom",fill="x",padx=20,pady=(5,18))
@@ -661,7 +668,7 @@ class Studio:
         data=json.loads(path.read_text(encoding="utf8"))
         if loaded:
             recipe=data["recipe"]
-            for key in ("ramp","interpolate"):
+            for key in ("ramp","interpolate","benchmark-gpu","stabilize"):
                 self.inputs[key].set(data["timeline"].get(key,False))
             self.inputs["fps"].set(data["timeline"].get("export_fps","30"))
             self.inputs["width"].set(data["timeline"].get("export_width",1080))
@@ -674,7 +681,7 @@ class Studio:
             self.inputs["ref"].set("|".join(recipe.get("refs",[])))
             for k,default in (("preset","auto"),("font","auto"),("motion","auto"),("grade","auto"),
                               ("language","auto"),("pace","balanced"),("remove",""),("fix",""),
-                              ("model-free",False),("no-broll",False),("no-titles",False),("tight",False),("best",False)):
+                              ("model-free",False),("polish",False),("no-broll",False),("no-titles",False),("tight",False),("best",False)):
                 self.inputs[k].set(recipe.get("controls",{}).get(k,default))
             self.status.configure(text="Loaded "+path.name+"   /   Select a caption or double-click a row to edit.")
         self.home.pack_forget()
@@ -748,8 +755,14 @@ class Studio:
             info=f"{s['asset']}  ·  {(s['end']-s['frame'])/30:.1f}s  ·  {s.get('placement','auto')}  ·  {s.get('reason','')}"
             add(stamp(s),"B-roll",info,s)
         for graphic in timeline.get("callouts",[]):
+            if "card" in graphic:
+                add(stamp(graphic),"Art",graphic["category"]+" · "+graphic["label"],graphic)
             if "shape" in graphic:
                 add(stamp(graphic),"Art"," · ".join(graphic[k] for k in ("shape","color","entry","slot")),graphic)
+        for n,lane in enumerate(timeline.get("tracks",[]),1):
+            for clip in lane["clips"]:
+                state=" (off)" if lane.get("off") else ""
+                add(clip["start"],f"{lane['kind']} {n}",f"{Path(clip['path']).name}  ·  {clip['length']:.3f}s{state}  ·  Edit in Tracks")
         for h in data["story"]["hook_options"]:
             add(h["start"],"Hook raw",h["text"])
         for note in data["story"]["notes"]:
@@ -803,6 +816,14 @@ class Studio:
             self.reuse_history=True
             self.show(out)
             self.status.configure(text="Saved "+out.name)
+
+    def open_styles(self):
+        import presets
+        presets.picker(self)
+
+    def open_tracks(self):
+        import track_editor
+        track_editor.open_editor(self)
 
     def frame_review(self):
         if not self.video or not self.video.is_file():
@@ -944,7 +965,7 @@ class Studio:
                 if track=="captions":
                     plan["captions_disabled"]=not plan[track]
                     plan["titles"]=[x for x in plan["titles"] if x.get("custom") or x.get("caption_frame",x["frame"])!=item["frame"]]
-                    plan["callouts"]=[x for x in plan["callouts"] if "shape" in x or x["frame"]!=item["frame"]]
+                    plan["callouts"]=[x for x in plan["callouts"] if "shape" in x or ("card" in x and not x.get("linked")) or x["frame"]!=item["frame"]]
                 self.edited("Removed selection. Undo to restore.")
                 return
 
@@ -953,6 +974,9 @@ class Studio:
         if self.busy or row not in getattr(self,"rows",{}):
             return
         line=self.rows[row]
+        if "card" in line:
+            import presets
+            return presets.picker(self,line)
         if "shape" in line:
             return self.editor.art(line)
         if "asset" in line:
@@ -985,6 +1009,10 @@ class Studio:
             for title in self.data["timeline"]["titles"]:
                 if not title.get("custom") and title.get("caption_frame",title["frame"])==line["frame"] and title["word"].casefold() not in text.casefold():
                     title["word"]=max(text.strip().split(),key=len).strip(".,?!").upper()
+            # Old automatic statistics must not survive a correction to the spoken number.
+            plan=self.data["timeline"]
+            plan["callouts"]=[c for c in plan["callouts"] if c["frame"]!=line["frame"]
+                              or "shape" in c or ("card" in c and not c.get("linked"))]
             self.edited("Caption changed.")
 
     def like(self):
@@ -1000,11 +1028,13 @@ class Studio:
 
     def prepared(self,settings):
         changed={k for k in settings if settings[k]!=self.settings[k]}
-        if changed-{"look","speaker","fps","width","interpolate","ramp","font","motion","grade"}:
+        if changed-{"look","speaker","fps","width","interpolate","ramp","font","motion","grade","benchmark-gpu","stabilize"}:
             raise ValueError("Source or timing settings changed. Restore the original settings or build a new plan.")
         data=deepcopy(self.data)
         if changed:
             data["timeline"].update(interpolate=settings["interpolate"],ramp=settings["ramp"])
+            for key in ("benchmark-gpu","stabilize"):
+                data["timeline"][key]=settings[key]
             data["timeline"].update(export_fps=settings["fps"],export_width=int(settings["width"]))
             for k in ("look","speaker"):
                 if k in changed:
@@ -1021,6 +1051,7 @@ class Studio:
                 data["style"]["caption_motion"]=settings["motion"]
             if "grade" in changed:
                 data["style"]["grade_name"]=settings["grade"]
+                data["style"].pop("grade_amount",None)
             data.pop("checks",None)
             try:
                 art.arrange_graphics(data["timeline"],data["recipe"].get("speaker",""))
@@ -1035,7 +1066,11 @@ class Studio:
             plan=self.prepared(settings)
             path=ROOT/".studio"/f"review-{os.getpid()}.json"
             path.parent.mkdir(exist_ok=True)
-            path.write_text(json.dumps(plan,ensure_ascii=False),encoding="utf8")
+            payload=json.dumps(plan,ensure_ascii=False).encode()
+            updates.atomic(path,payload)
+            if mode=="render" and plan["output_seconds"]>=9:
+                self.resume_data=payload
+                updates.atomic(ROOT/".studio"/"Resume export.edit.json",payload)
             args+=["--plan",str(path)]
         else:
             for k,v in settings.items():
@@ -1093,8 +1128,22 @@ class Studio:
                 commands=[[sys.executable,"-u",str(ROOT/"engine.py"),"edit","--name",Path(path).name[:-10]+"-final","--plan",path]
                           for path in paths]
             else:
+                self.resume_data=None
                 commands=[self.command(mode)]
-        except ValueError as e:
+                self.pending_preview=None
+                if mode=="preview" and self.data:
+                    source=Path(self.data["recipe"]["take"])
+                    self.pending_preview=timeline_tools.preview_key(ROOT,self.prepared(self.current_settings()),source,self.precise.get())
+                    cached=self.preview_cache.get(self.pending_preview)
+                    if cached:
+                        report,movie,stamp=cached
+                        if report.is_file() and movie.is_file() and stamp==timeline_tools.preview_key(ROOT,json.loads(report.read_text("utf8")),movie,self.precise.get()):
+                            self.reuse_history=True
+                            self.show(report)
+                            self.preview_stamp=stamp
+                            self.status.configure(text="Restored a matching preview from this session.")
+                            return
+        except (ValueError,OSError) as e:
             self.status.configure(text=str(e))
             return
         self.running_mode=mode
@@ -1167,10 +1216,21 @@ class Studio:
                     if msg[3]:
                         messagebox.showwarning("Batch review","\n".join(msg[3]))
                 elif msg[1]:
+                    if self.running_mode=="render" and getattr(self,"resume_data",None):
+                        pending=ROOT/".studio"/"Resume export.edit.json"
+                        try:
+                            if pending.read_bytes()==self.resume_data:
+                                pending.unlink()
+                        except OSError:
+                            pass
                     self.show(msg[1])
                     self.settings=self.running_settings
                     if self.running_mode=="preview":
                         self.preview_stamp=timeline_tools.preview_key(ROOT,self.data,self.video,self.running_precise)
+                        if self.pending_preview and self.preview_stamp:
+                            self.preview_cache[self.pending_preview]=(msg[1],self.video,self.preview_stamp)
+                            if len(self.preview_cache)>8:
+                                self.preview_cache.pop(next(iter(self.preview_cache)))
                     if self.data.get("checks",{}).get("video",[0])[0]>=720:
                         self.status.configure(text="Exported. Your reel and template are also in style reference / Studio edits.")
                     else:

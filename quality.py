@@ -117,6 +117,7 @@ def verify(target,plan,preview):
     for shot in plan["cutaways"]:
         if shot["end"]-shot["frame"]<15:
             issues.append(f"Very short insert near {shot['frame']/30:.2f}s. Check readability.")
+    issues.extend(timeline_checks(plan))
     return dict(video=[v["width"],v["height"]],fps=float(rate),duration_difference_ms=round(skew*1000,1),
                 integrated_lufs=float(loud[-1]) if loud else None,true_peak_dbtp=float(peaks[-1]) if peaks else None,
                 peak_dbfs=float(levels[-1]) if levels else None,issues=issues,full_decode=True)
@@ -143,3 +144,58 @@ def cover(work,frame):
     if not out.is_file():
         raise SystemExit("Could not extract the cover frame.")
     return out
+
+
+def timeline_checks(plan):
+    from render_clock import shifted
+    end=shifted(plan,plan["frames"])/30
+    issues=[]
+    events=sorted(shifted(plan,e["frame"])/30 for e in plan["events"]
+                  if not e.get("covered") and e["kind"] not in ("none","match"))
+    for i,t in enumerate(events):
+        if i>=3 and t-events[i-3]<2:
+            issues.append(f"Four transitions within two seconds near {t:.2f}s.")
+            break
+    for a,b in zip(plan["captions"],plan["captions"][1:]):
+        if shifted(plan,a["end"])>shifted(plan,b["frame"])+.01:
+            issues.append(f"Overlapping speech cues near {shifted(plan,b['frame'])/30:.2f}s.")
+    import tracks
+    from safe_type import overlap
+    videos=list(tracks.active(plan,"Video"))
+    for lane in plan.get("tracks",[]):
+        if lane.get("off"):
+            continue
+        for clip in lane["clips"]:
+            if lane["kind"]=="Video":
+                points=[tracks.value(clip,0),*(k[1:] for k in clip.get("keys",[]))]
+                protected=plan.get("protected_boxes",[])+[(198,304,882,1040)]
+                for x,y,w,h,opacity in points:
+                    if w*h>=4200 or not opacity or is_split_panel(clip,videos):
+                        continue
+                    rect=(x*10.8,y*19.2,(x+w)*10.8,(y+h)*19.2)
+                    if any(overlap(rect,box) for box in protected):
+                        issues.append(f"Inset near {clip['start']:.2f}s may obscure the speaker. Check Tracks.")
+                        break
+            if clip["start"]+clip["length"]>end+.001:
+                issues.append(f"{lane['kind']} clip at {clip['start']:.2f}s exceeds the end. Trim it in Tracks.")
+    for a,_ in plan.get("frame_cuts",[]):
+        duration=shifted(plan,a)/30
+        if .001<duration<.18 or .001<end-duration<.18:
+            issues.append(f"Very short edge after cut at {duration:.3f}s.")
+    return issues
+
+
+def is_split_panel(clip,videos):
+    """Exempt two non-overlapping panels that jointly fill the frame."""
+    from tracks import value
+    from safe_type import overlap
+    if clip.get("keys"):
+        return False
+    x,y,w,h,level=value(clip,0)
+    for other in videos:
+        if other is clip or other.get("keys") or other["start"]!=clip["start"] or other["length"]!=clip["length"]:
+            continue
+        a,b,c,d,opacity=value(other,0)
+        if min(level,opacity)==100 and abs(w*h+c*d-10000)<.001 and not overlap((x,y,x+w,y+h),(a,b,a+c,b+d)):
+            return True
+    return False

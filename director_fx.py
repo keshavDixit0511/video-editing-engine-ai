@@ -68,7 +68,9 @@ def grade(samples,style):
     contrast=np.median([s["contrast"] for s in samples])
     gain=float(np.clip(1+.004*(np.median([r.get("contrast",52) for r in ref])-contrast),.94,1.09))
     bias,contrast=creative.GRADES.get(style.get("grade_name"),creative.GRADES["natural"])
-    return dict(offset=np.round(tint+brightness+bias,2).tolist(),contrast=round(gain*contrast,3))
+    amount=float(np.clip(style.get("grade_amount",1),0,1.4))
+    return dict(offset=np.round((tint+brightness+bias)*amount,2).tolist(),
+                contrast=round(1+(gain*contrast-1)*amount,3))
 
 
 def interpolate(samples,frame):
@@ -141,7 +143,7 @@ class Effects:
         logo=ROOT/"Brand assets"/"logo.png"
         self.logo=cv2.imread(str(logo),cv2.IMREAD_UNCHANGED) if logo.exists() else None
         if self.logo is not None and self.logo.ndim==3:
-            scale=min(148/self.logo.shape[1],92/self.logo.shape[0])
+            scale=min(148/self.logo.shape[1],92/self.logo.shape[0])*max(1,decision.get('render_size',[1080])[0]/1080)
             self.logo=cv2.resize(self.logo,None,fx=scale,fy=scale)
         else:
             self.logo=None
@@ -225,12 +227,19 @@ class Effects:
                 self.grade_mix=np.empty_like(frame)
                 self.skin_mask=np.empty(frame.shape[:2],np.uint8)
             self.grade_buffers.reverse()
-            toned=cv2.LUT(frame,self.table,dst=self.grade_buffers[0])
+            compute=getattr(self,"compute",None)
+            if compute and "grade" in compute.enabled:
+                toned=compute.run("grade",cv2.LUT,frame,self.table,dst=self.grade_buffers[0])
+            else:
+                toned=cv2.LUT(frame,self.table,dst=self.grade_buffers[0])
             # Partial protection on skin-like chroma, independent of luminance.
             small=cv2.resize(frame,(135,240))
             skin=cv2.inRange(cv2.cvtColor(small,cv2.COLOR_BGR2YCrCb),(0,131,77),(255,177,133))
             cv2.resize(skin,frame.shape[1::-1],dst=self.skin_mask,interpolation=cv2.INTER_NEAREST)
-            cv2.addWeighted(frame,.60,toned,.40,0,dst=self.grade_mix)
+            if compute and "blend" in compute.enabled:
+                compute.run("blend",cv2.addWeighted,frame,.60,toned,.40,0,dst=self.grade_mix)
+            else:
+                cv2.addWeighted(frame,.60,toned,.40,0,dst=self.grade_mix)
             cv2.copyTo(self.grade_mix,self.skin_mask,toned)
             frame=toned
         shot=next((s for s in self.plan["cutaways"] if s["frame"]<=i<s["end"]),None)
@@ -255,11 +264,25 @@ class Effects:
 
     def graphics(self,frame,i,source,faces,shot):
         from safe_type import overlap
+        scale=frame.shape[1]/1080
+        def pt(x,y):
+            return round(float(x)*scale),round(float(y)*scale)
+        def px(n):
+            return round(n*scale)
         def free(box):
             return not any(overlap(box,b) for b in faces+self.occupied)
         if not shot:
             for call in self.plan["callouts"]:
                 age=i-call["frame"]
+                if "card" in call:
+                    if 0<=age and i<call["end"]:
+                        from presets import paint
+                        box=paint(frame,call,i,free)
+                        if box:
+                            self.occupied.append(box)
+                        else:
+                            self.hidden_cards=getattr(self,"hidden_cards",0)+1
+                    continue
                 if not 0<=age<29:
                     continue
                 if "shape" in call:
@@ -279,11 +302,11 @@ class Effects:
                         box=(x,y,x+395,y+161)
                         if free(box):
                             self.occupied.append(box)
-                            cv2.rectangle(frame,(x,y),(x+394,y+160),(32,25,23),-1)
-                            cv2.rectangle(frame,(x,y),(x+round(394*u),y+7),self.hue,-1)
-                            cv2.putText(frame,tag,(x+24,y+55),cv2.FONT_HERSHEY_DUPLEX,1,self.hue,2,cv2.LINE_AA)
+                            cv2.rectangle(frame,pt(x,y),pt(x+394,y+160),(32,25,23),-1)
+                            cv2.rectangle(frame,pt(x,y),pt(x+394*u,y+7),self.hue,-1)
+                            cv2.putText(frame,tag,pt(x+24,y+55),cv2.FONT_HERSHEY_DUPLEX,scale,self.hue,px(2),cv2.LINE_AA)
                             factor=min(2,348/cv2.getTextSize(label,0,1,3)[0][0])
-                            cv2.putText(frame,label,(x+24,y+129),0,factor,(255,255,255),3,cv2.LINE_AA)
+                            cv2.putText(frame,label,pt(x+24,y+129),0,factor*scale,(255,255,255),px(3),cv2.LINE_AA)
                             break
                 elif pct is not None:
                     x,y=next(((a,b) for a,b in [(827,805),(180,795),(820,1100),(194,401)]
@@ -291,11 +314,11 @@ class Effects:
                     if x is None:
                         continue
                     self.occupied.append((x-96,y-96,x+96,y+96))
-                    cv2.circle(frame,(x,y),90,(26,23,22),-1,cv2.LINE_AA)
-                    cv2.ellipse(frame,(x,y),(79,79),-90,0,360*u*pct/100,self.hue,10,cv2.LINE_AA)
+                    cv2.circle(frame,pt(x,y),px(90),(26,23,22),-1,cv2.LINE_AA)
+                    cv2.ellipse(frame,pt(x,y),pt(79,79),-90,0,360*u*pct/100,self.hue,px(10),cv2.LINE_AA)
                     label=str(pct)+"%"
                     size=cv2.getTextSize(label,cv2.FONT_HERSHEY_DUPLEX,1.35,3)[0][0]
-                    cv2.putText(frame,label,(x-size//2,y+15),cv2.FONT_HERSHEY_DUPLEX,1.35,(255,255,255),3,cv2.LINE_AA)
+                    cv2.putText(frame,label,pt(x-size//2,y+15),cv2.FONT_HERSHEY_DUPLEX,1.35*scale,(255,255,255),px(3),cv2.LINE_AA)
                 else:
                     if not free((x-95,y-95,x+95,y+95)):
                         continue
@@ -303,15 +326,16 @@ class Effects:
                     for k in range(5):
                         theta=-2.5+k*.47
                         vec=np.array([np.cos(theta),np.sin(theta)])
-                        cv2.line(frame,tuple(np.int32([x,y]+vec*28)),tuple(np.int32([x,y]+vec*(28+52*u))),self.hue,8,cv2.LINE_AA)
+                        cv2.line(frame,pt(*([x,y]+vec*28)),pt(*([x,y]+vec*(28+52*u))),self.hue,px(8),cv2.LINE_AA)
         # Keep a fixed alternative brand position for the whole reel if a title occupies the top.
         if self.logo is not None:
             h,w=self.logo.shape[:2]
             top=1560 if any(t.get("end",t["frame"]+40)>t["frame"] for t in self.plan.get("titles",[])) else 172
-            if not free((74,top,74+w,top+h)):
+            bounds=(74,top,74+round(w/scale),top+round(h/scale))
+            if not free(bounds):
                 return frame
-            self.occupied.append((74,top,74+w,top+h))
-            dest=frame[top:top+h,74:74+w]
+            self.occupied.append(bounds)
+            dest=frame[px(top):px(top)+h,px(74):px(74)+w]
             alpha=self.logo[:,:,3:4]/255 if self.logo.shape[2]==4 else 1
             dest[:]=self.logo[:,:,:3]*alpha+dest*(1-alpha)
         return frame

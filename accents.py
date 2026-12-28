@@ -17,7 +17,9 @@ def draw(frame,item,age,hue,free):
     box=(x-112,y-112,x+112,y+112)
     if not free(box):
         return
-    tile=frame[y-112:y+112,x-112:x+112]
+    factor=frame.shape[1]/1080
+    l,top,r,b=[round(v*factor) for v in box]
+    tile=frame[top:b,l:r]
     layer=tile.copy()
     u=min(1,(age+1)/8,(29-age)/6)
     size=.72+.28*u if entry=="Scale" else 1
@@ -26,12 +28,12 @@ def draw(frame,item,age,hue,free):
     c,s=np.cos(angle)*size,np.sin(angle)*size
 
     def point(a,b):
-        return (round(112+c*a-s*b),round(112+shift+s*a+c*b))
+        return (round((112+c*a-s*b)*factor),round((112+shift+s*a+c*b)*factor))
 
     def line(*points):
         poly=np.int32([point(a,b) for a,b in points])
-        cv2.polylines(layer,[poly],False,(26,21,18),16,cv2.LINE_AA)
-        cv2.polylines(layer,[poly],False,ink,9,cv2.LINE_AA)
+        cv2.polylines(layer,[poly],False,(26,21,18),round(16*factor),cv2.LINE_AA)
+        cv2.polylines(layer,[poly],False,ink,round(9*factor),cv2.LINE_AA)
 
     if shape=="Arrow":
         d=-1 if item["slot"]=="Right" else 1
@@ -44,8 +46,8 @@ def draw(frame,item,age,hue,free):
             line((-45,d*45),(45,-d*45))
     elif shape in ("Ring","Target"):
         for r in ([62,31] if shape=="Target" else [62]):
-            cv2.circle(layer,point(0,0),round(r*size),(25,20,18),14,cv2.LINE_AA)
-            cv2.circle(layer,point(0,0),round(r*size),ink,8,cv2.LINE_AA)
+            cv2.circle(layer,point(0,0),round(r*size*factor),(25,20,18),round(14*factor),cv2.LINE_AA)
+            cv2.circle(layer,point(0,0),round(r*size*factor),ink,round(8*factor),cv2.LINE_AA)
     elif shape=="Burst":
         for a in np.arange(8)*np.pi/4:
             line(*[(np.cos(a)*r,np.sin(a)*r) for r in (34,70)])

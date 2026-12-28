@@ -49,6 +49,9 @@ def arguments(commands):
     p.add_argument("--no-grade",action="store_true")
     p.add_argument("--no-clean",action="store_true")
     p.add_argument("--sfx",action="store_true",help="enable transition sounds")
+    p.add_argument("--benchmark-gpu",action="store_true",help="compare CUDA decoding and OpenCL processing against software")
+    p.add_argument("--polish",action="store_true",help="score music beats, wording, reference pacing and scene brightness")
+    p.add_argument("--stabilize",action="store_true",help="smooth camera jitter with optical flow")
     p.add_argument("--cpu",action="store_true",help="force the software encoder")
     p.add_argument("--style",type=Path,help="reuse a saved style or edit report")
 

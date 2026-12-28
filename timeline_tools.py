@@ -23,6 +23,8 @@ def preview_key(root,data,video,precise):
             paths.append(Path(recipe["broll"])/shot["asset"])
         if recipe.get("sfx"):
             paths.extend(sorted((root/"Sound effects").glob("*")))
+        for lane in data["timeline"].get("tracks",[]):
+            paths.extend(Path(c["path"]) for c in lane["clips"])
         def stamp(path):
             info=path.stat()
             return str(path),info.st_size,info.st_mtime_ns
@@ -238,6 +240,15 @@ class Timeline:
             word["end"]+=delta
         if "asset" in item:
             item["reason"]="manual"
+        else:
+            for call in plan["callouts"]:
+                if call["frame"]==item["frame"] and ("card" not in call or call.get("linked")) and "shape" not in call:
+                    call["frame"]=start
+                    if "end" in call:
+                        call["end"]=min(plan["frames"],call["end"]+delta)
+            for title in plan["titles"]:
+                if title.get("caption_frame")==item["frame"] and not title.get("custom"):
+                    title.update(frame=start,caption_frame=start)
         item.update(frame=start,end=end)
         track.sort(key=lambda c:c["frame"])
         self.position=pos
