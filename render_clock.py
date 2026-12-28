@@ -33,17 +33,41 @@ def configure(plan, video, rate, width, preview, precise=False):
         raise SystemExit("Frame cuts leave less than a quarter second. Clear or shorten the cuts.")
 
 
+def manual_edges(spans,cuts):
+    """Map any fractional source-cut edges left after whole-tick planning."""
+    result=[]
+    offset=0
+    for a,b in spans:
+        for x,y in cuts:
+            first,last=max(a,x*FPS),min(b,y*FPS)
+            if last-first>1e-7:
+                result.append([offset+first-a,offset+last-a])
+        offset+=b-a
+    return merge_cuts(result,offset)
+
+
+def all_cuts(plan):
+    """Padding is internal and cannot be restored by clearing user cuts."""
+    cuts=plan.get("frame_cuts",[])
+    if not plan.get("pad_samples"):
+        return cuts
+    from short_timeline import STEP
+    end=plan["frames"]
+    return merge_cuts([*cuts,[end-plan["pad_samples"]/STEP,end]],end)
+
+
 def excluded_frames(plan):
     # Quantize cumulative removed time so many sub-frame cuts cannot drift
     # from audio when a 120 fps plan is reviewed or exported at a lower rate.
-    if not plan.get("frame_cuts"):
+    cuts=all_cuts(plan)
+    if not cuts:
         return set()
     rate=Fraction(plan["render_rate"])/FPS
     total=round(plan["frames"]*rate)
     removed=0.
     last=0
     excluded=set()
-    for a,b in plan.get("frame_cuts",[]):
+    for a,b in cuts:
         removed+=b-a
         target=total-round((plan["frames"]-removed)*float(rate))
         count=target-len(excluded)
@@ -72,7 +96,7 @@ def merge_cuts(cuts,total):
 
 
 def shifted(plan,tick):
-    return tick-sum(max(0,min(b,tick)-a) for a,b in plan.get("frame_cuts",[]))
+    return tick-sum(max(0,min(b,tick)-a) for a,b in all_cuts(plan))
 
 
 def original(plan,seconds):
@@ -87,22 +111,24 @@ def trim_audio(plan,path):
     import wave
     import numpy as np
     from short_timeline import STEP, RATE
-    cuts=plan.get("frame_cuts",[])
+    cuts=all_cuts(plan)
     if not cuts:
         return
     with wave.open(str(path),"rb") as src:
-        data=np.frombuffer(src.readframes(src.getnframes()),"<i2")
+        channels=src.getnchannels()
+        data=np.frombuffer(src.readframes(src.getnframes()),"<i2").reshape(-1,channels)
     with wave.open(str(path),"wb") as out:
-        out.setparams((1,2,RATE,0,"NONE",""))
+        out.setparams((channels,2,RATE,0,"NONE",""))
         first=0
         for a,b in cuts+[[plan["frames"],plan["frames"]]]:
             chunk=data[first:round(a*STEP)].copy()
             n=min(120,len(chunk)//2)
             if n:
-                ramp=np.linspace(0,1,n)
+                ramp=np.linspace(0,1,n)[:,None]
                 chunk[:n]=chunk[:n]*ramp
                 chunk[-n:]=chunk[-n:]*ramp[::-1]
-            out.writeframesraw(chunk)
+            if len(chunk):
+                out.writeframesraw(chunk)
             first=round(b*STEP)
 
 

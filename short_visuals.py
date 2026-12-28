@@ -5,13 +5,14 @@ import time
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 
+import motion
 import cv2
 import numpy as np
 
 from short_timeline import FPS
 from fractions import Fraction
 from render_clock import schedule
-from safe_type import Captions, FaceTrack
+from safe_type import Captions, FaceTrack, RegionTracker
 from vision_setup import CACHE, check
 
 W,H = 1080,1920
@@ -26,7 +27,7 @@ def movement(events,spans,total,profile):
     positions=np.zeros(total,np.float32)
     joins=set(np.cumsum([b-a for a,b in spans])[:-1])
     strength=min(.14,profile["punch"])*{"clean":.55,"editorial":.86}.get(profile.get("look"),1)
-    pushes={e["frame"] for e in events if e["kind"]=="push"}
+    pushes={round(e["frame"]) for e in events if e["kind"]=="push"}
     for t in sorted(joins|pushes):
         start=float(positions[max(0,t-1)])
         if t not in pushes:
@@ -91,7 +92,10 @@ class Camera:
         if kind=="whip" and distance < 6:
             dx = float(np.clip(dx+(1 if i<beat else -1)*power*W*.064,W-self.w*scale,0))
         camera = np.float32([[scale,0,dx],[0,scale,dy]])
-        out = cv2.warpAffine(frame,camera,(W,H),flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+        canvas=getattr(self,"canvas",(W,H))
+        if canvas[0]!=W:
+            camera*=canvas[0]/W
+        out = cv2.warpAffine(frame,camera,canvas,flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
         if power > .08:
             if kind=="whip":
                 out = cv2.blur(out,(1+2*int(24*power),1))
@@ -157,8 +161,14 @@ class Camera:
             self.mask_frames -= 1
             return
         self.title_box=(left,top,left+width,top+height)
-        region = frame[top:top+height,left:left+width]
-        shadow = self.shadow
+        shadow=self.shadow
+        if frame.shape[1]!=W:
+            scale=frame.shape[1]/W
+            left,top,width,height=[round(v*scale) for v in (left,top,width,height)]
+            shape=cv2.resize(shape,(width,height))
+            shadow=cv2.resize(shadow,(width,height))
+            bg=cv2.resize(bg,(width,height))
+        region=frame[top:top+height,left:left+width]
         # OpenCV processes packed pixels in one pass. Keep the original float32
         # operation order and NumPy's final truncation to uint8.
         a=bg*opacity*shape/255
@@ -236,11 +246,10 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
     decode = ["ffmpeg","-v","error","-nostdin","-threads","3","-ss",str(start+first/FPS),"-i",str(source),
               "-an","-vf",conversion+select,"-fps_mode","passthrough",
               "-frames:v",str(needed),"-f","rawvideo","-pix_fmt","bgr24","pipe:1"]
-    size="540x960" if preview else "1080x1920"
+    canvas=tuple(decision["render_size"]) if decision["render_size"][0]>1080 else (W,H)
+    size="540x960" if preview else "%dx%d"%canvas
     filters=[]
-    if decision["render_size"][0]>1080:
-        filters.append("scale=%d:%d:flags=lanczos"%tuple(decision["render_size"]))
-    elif decision["render_size"][0]==720:
+    if decision["render_size"][0]==720:
         filters.append("scale=720:1280:flags=area")
     filters.append("format=yuv420p")
     codec=(["-c:v","h264_nvenc","-preset","p4","-rc","vbr","-cq","21","-b:v","0"]
@@ -261,6 +270,7 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                 check("person.tflite")
                 person = ctx.enter_context(v.ImageSegmenter.create_from_model_path(str(CACHE/"person.tflite")))
         camera = Camera(mp,face,person,(h,w),style)
+        camera.canvas=canvas
         def detect(small):
             boxes=[]
             for item in face.detect(picture(mp,small)).detections:
@@ -268,6 +278,7 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                 boxes.append((b.origin_x,b.origin_y,b.origin_x+b.width,b.origin_y+b.height))
             return boxes
         tracking=FaceTrack(detect)
+        region=RegionTracker(decision.get("track_keys",[]))
         text=Captions(ctx,work,tiles,decision,style)
         dec = ctx.enter_context(subprocess.Popen(decode,stdout=subprocess.PIPE))
         enc = ctx.enter_context(subprocess.Popen(encode,stdin=subprocess.PIPE,cwd=work))
@@ -286,6 +297,8 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                 event=min(events,key=lambda e:abs(e["frame"]-t),default=None)
                 n=int(t)
                 z=zoom[n]+(zoom[min(n+1,total-1)]-zoom[n])*(t-n)
+                if decision.get("zoom_keys"):
+                    z+=motion.key_value(decision["zoom_keys"],t,[0])[0]
                 frame,head=camera.crop(frame,t,event,jump,z)
                 camera.title_box=None
                 for at,mask,end in titles:
@@ -295,10 +308,22 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                 shot=next((s for s in decision["cutaways"] if s["frame"]<=t<s["end"]),None)
                 frame=fx.apply(frame,t,source_tick,event)
                 faces=tracking.update(frame,t,jump or shot is not last_shot) if face else [(198,304,882,1040)]
+                tracked=region.update(frame,t,jump or shot is not last_shot)
                 last_shot=shot
                 occupied=[camera.title_box] if camera.title_box else []
+                occupied.extend(tracked)
                 occupied.extend(decision.get("protected_boxes",[]))
-                fx.graphics(frame,t,source_tick,faces+occupied,shot)
+                if decision.get("area_keys"):
+                    occupied.append(tuple(round(v) for v in motion.key_value(decision["area_keys"],t,[])))
+                if canvas[0]==W or not (fx.logo is not None or decision["callouts"]):
+                    fx.graphics(frame,t,source_tick,faces+occupied,shot)
+                else:
+                    proxy=cv2.resize(frame,(W,H),interpolation=cv2.INTER_AREA)
+                    fx.graphics(proxy,t,source_tick,faces+occupied,shot)
+                    for box in fx.occupied:
+                        l,top,r,b=map(int,box)
+                        x,y,right,bottom=[round(v*canvas[0]/W) for v in box]
+                        frame[y:bottom,x:right]=cv2.resize(proxy[top:b,l:r],(right-x,bottom-y))
                 occupied.extend(fx.occupied)
                 text.paint(frame,t,faces,fx.hand_boxes,occupied,i)
                 if preview:
@@ -319,7 +344,7 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
             raise EncodingError("FFmpeg encoder exited early.")
         if dec.wait() or text.checked!=decision["render_frames"]:
             raise SystemExit("Video assembly failed. No new files exported.")
-    return dict(frames=text.checked,unstable_captions=sorted(text.unstable),corrections=text.corrections(),layout_checks=text.checked,caption_positions=text.adjustments,
+    return dict(tracking_stops=region.failures,frames=text.checked,unstable_captions=sorted(text.unstable),corrections=text.corrections(),layout_checks=text.checked,caption_positions=text.adjustments,
                 unplaced_frames=text.hidden,tracking_fallback_frames=tracking.missing,tracking_detections=tracking.detections,
                 encoder=encoder,cutaway_frames=fx.count,detected_faces=camera.seen, face_checks=camera.probes,
                 masked_frames=camera.mask_frames, mask_misses=camera.misses,

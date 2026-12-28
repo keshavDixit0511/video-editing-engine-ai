@@ -1,0 +1,65 @@
+"""Small procedural overlays. Positions use the same safe space as captions."""
+import cv2
+import numpy as np
+
+SHAPES=("Arrow","Check","Cross","Ring","Target","Burst","Bars","Trend","Brackets","Chevron")
+COLORS={"Match":None,"Gold":(65,201,255),"Coral":(104,97,255),"Mint":(175,250,94),
+        "Ice":(255,217,111),"White":(255,255,255)}
+ENTRIES=("Scale","Slide","Fade","Spin")
+SLOTS={"Left":(184,818),"Right":(836,818),"High":(510,300),"Low":(510,1280)}
+
+
+def draw(frame,item,age,hue,free):
+    shape=item["shape"]
+    entry=item["entry"]
+    ink=COLORS[item["color"]] or hue
+    x,y=SLOTS[item["slot"]]
+    box=(x-112,y-112,x+112,y+112)
+    if not free(box):
+        return
+    tile=frame[y-112:y+112,x-112:x+112]
+    layer=tile.copy()
+    u=min(1,(age+1)/8,(29-age)/6)
+    size=.72+.28*u if entry=="Scale" else 1
+    angle=(1-u)*2 if entry=="Spin" else 0
+    shift=round((1-u)*21) if entry=="Slide" else 0
+    c,s=np.cos(angle)*size,np.sin(angle)*size
+
+    def point(a,b):
+        return (round(112+c*a-s*b),round(112+shift+s*a+c*b))
+
+    def line(*points):
+        poly=np.int32([point(a,b) for a,b in points])
+        cv2.polylines(layer,[poly],False,(26,21,18),16,cv2.LINE_AA)
+        cv2.polylines(layer,[poly],False,ink,9,cv2.LINE_AA)
+
+    if shape=="Arrow":
+        d=-1 if item["slot"]=="Right" else 1
+        line((-65*d,32),(60*d,-30))
+        line((11*d,-47),(60*d,-30),(42*d,20))
+    elif shape=="Check":
+        line((-59,0),(-19,42),(60,-45))
+    elif shape=="Cross":
+        for d in (-1,1):
+            line((-45,d*45),(45,-d*45))
+    elif shape in ("Ring","Target"):
+        for r in ([62,31] if shape=="Target" else [62]):
+            cv2.circle(layer,point(0,0),round(r*size),(25,20,18),14,cv2.LINE_AA)
+            cv2.circle(layer,point(0,0),round(r*size),ink,8,cv2.LINE_AA)
+    elif shape=="Burst":
+        for a in np.arange(8)*np.pi/4:
+            line(*[(np.cos(a)*r,np.sin(a)*r) for r in (34,70)])
+    elif shape=="Bars":
+        for i in range(5):
+            line((i*23-46,45),(i*23-46,26-i*19))
+    elif shape=="Trend":
+        line((-60,42),(-23,-9),(8,18),(58,-44))
+    elif shape=="Brackets":
+        for d in (-1,1):
+            line((d*29,-50),(d*53,-50),(d*53,50),(d*29,50))
+    else:
+        for b in (-22,20):
+            line((-54,b-17),(0,b+17),(54,b-17))
+    alpha=u if entry=="Fade" else min(1,u*2)
+    cv2.addWeighted(layer,alpha,tile,1-alpha,0,dst=tile)
+    return box

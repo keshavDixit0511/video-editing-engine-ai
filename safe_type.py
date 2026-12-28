@@ -42,6 +42,49 @@ def place(width,height,preferred,blocked,hands=(),previous=None):
             return best[1]
 
 
+class RegionTracker:
+    """Track a user-selected box with local image corners until a cut or loss."""
+    def __init__(self,keys):
+        self.keys=iter(keys)
+        self.next=next(self.keys,None)
+        self.box=self.gray=None
+        self.failures=0
+
+    def update(self,frame,t,jump):
+        seed=False
+        while self.next and self.next[0]<=t+.0001:
+            self.box=np.array(self.next[1:],dtype=float)/4
+            self.next=next(self.keys,None)
+            seed=True
+        if self.box is None:
+            return []
+        gray=cv2.cvtColor(cv2.resize(frame,(270,480)),cv2.COLOR_BGR2GRAY)
+        if seed:
+            self.gray=gray
+        elif self.gray is not None:
+            x,y,r,b=np.int32(self.box)
+            mask=np.zeros_like(gray)
+            mask[max(y,0):b,max(x,0):r]=255
+            points=None if jump else cv2.goodFeaturesToTrack(self.gray,32,.02,4,mask=mask)
+            delta=None
+            if points is not None:
+                moved,ok,error=cv2.calcOpticalFlowPyrLK(self.gray,gray,points,None,winSize=(19,19),maxLevel=2)
+                good=((ok>0)&(error<20)).ravel()
+                if good.sum()>=4:
+                    offset=np.median((moved-points)[good,0],axis=0)
+                    if np.linalg.norm(offset)<30:
+                        delta=offset
+            if delta is None:
+                self.failures+=1
+                self.gray=None
+            else:
+                dx,dy=delta
+                self.box+=np.tile([np.clip(dx,-self.box[0],270-self.box[2]),
+                                   np.clip(dy,-self.box[1],480-self.box[3])],2)
+                self.gray=gray
+        return [tuple(int(round(v*4)) for v in self.box)]
+
+
 class FaceTrack:
     """Track all visible faces on the composed frame, re-detect after cuts and tracking loss."""
     def __init__(self,detect):
@@ -102,7 +145,7 @@ def read_tile(pipe):
 
 
 def draw(frame,tile,box,scale=1,opacity=1):
-    x,y,r,b=box
+    x,y,r,b=[round(v*frame.shape[1]/1080) for v in box]
     w,h=max(1,round((r-x)*scale)),max(1,round((b-y)*scale))
     if (w,h)!=(tile.shape[1],tile.shape[0]):
         tile=cv2.resize(tile,(w,h),interpolation=cv2.INTER_AREA)

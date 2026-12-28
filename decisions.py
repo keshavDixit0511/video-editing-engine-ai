@@ -162,7 +162,7 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
         y = caption_lane(window, baseline, lines[-1] if lines else None, t)
         emphasis = bool(tokens(text)&HOOK or re.search(r"\d|[!?]",text))
         lines.append(dict(frame=t,text=text,y=round(y,3),emphasis=emphasis,
-                          end=g[-1]["end"],words=g,source_frame=frames[t]))
+                          end=g[-1]["end"],exact=g[0].get('cue') is not None,words=g,source_frame=frames[t]))
         candidates = [w["word"].strip().strip(",.!?;:।") for w in g]
         candidates = [w for w in candidates if 3<=len(w)<=14 and w.casefold() not in COMMON]
         percent = re.search(r"(?<!\d)(100|[1-9]?\d)\s*%",text)
@@ -193,11 +193,17 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
         last=center
     if not groups:
         # Give uncaptioned recordings the reference rhythm without guessing speech.
-        for at in range(interval,total-8,interval):
+        rhythm=style.get("rhythm") or [1]
+        at=0
+        for idx in range(total):
+            at+=max(15,round(interval*rhythm[idx%len(rhythm)]))
+            if at>=total-8:
+                break
             beat=min(music_beats,key=lambda m:abs(m-at),default=at)
             t=beat if abs(beat-at)<=4 else at
             if 8<t<total-8 and all(abs(t-j)>max(16,.65*interval) for j in joins):
-                events.append(dict(frame=t,kind="push",reason="reference pace"))
+                kind=style["transition"] if style.get("rhythm") and idx%3==2 else "push"
+                events.append(dict(frame=t,kind=kind,reason="reference pace"))
     for j in joins:
         if 8<j<total-8 and all(abs(e["frame"]-j)>max(16,.65*interval) for e in events):
             events.append(dict(frame=j,kind="match",reason="preserve natural jump"))

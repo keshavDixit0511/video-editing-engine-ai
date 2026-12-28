@@ -58,27 +58,29 @@ def probe(path):
     streams = json.loads(subprocess.check_output(command))["streams"]
     video = next((s for s in streams if s["codec_type"]=="video" and not s["disposition"]["attached_pic"]),None)
     audio = next((s for s in streams if s["codec_type"]=="audio"),None)
-    if not video or not audio:
-        raise SystemExit(f"{path.name} needs both a video track and recorded sound.")
+    if not video:
+        raise SystemExit(f"{path.name} needs a video track.")
     return video,audio
 
 
-def dimensions(v):
+def dimensions(v,width=1080):
     w,h = v["width"],v["height"]
     rotation = next((s["rotation"] for s in v.get("side_data_list",[]) if "rotation" in s),0)
     if abs(rotation)%180 == 90:
         w,h = h,w
-    scale = min(1,1920/h,3456/w)
+    scale = min(1,1920*(width/1080)/h,3456*(width/1080)/w)
     return round(w*scale/2)*2,round(h*scale/2)*2
 
 
 def verify(target,plan,preview):
     v,a=probe(target)
+    if not a:
+        raise SystemExit("The exported audio stream is missing.")
     from render_clock import shifted
     duration=shifted(plan,plan["frames"])/30
     skew=abs(float(a["duration"])-duration)
     rate=Fraction(plan.get("render_rate","30"))
-    if (int(v["nb_frames"])!=plan.get("render_frames",plan["frames"]) or skew>.085
+    if (a.get("channels")!=plan.get("channels",1) or int(v["nb_frames"])!=plan.get("render_frames",plan["frames"]) or skew>.085
             or abs(float(Fraction(v["avg_frame_rate"])-rate))>.01 or v["codec_name"]!="h264"
             or a["codec_name"]!="aac" or v["pix_fmt"]!="yuv420p"
             or (v["width"],v["height"])!=tuple(plan.get("render_size",[540,960] if preview else [1080,1920]))):
@@ -96,12 +98,12 @@ def verify(target,plan,preview):
         raise SystemExit("Incomplete export check or missing review sheet.")
     log=test.stderr.decode(errors="replace")
     levels=re.findall(r"max_volume: ([-\d.]+) dB",log)
-    if not levels or float(levels[-1])<-55:
+    if (not levels or float(levels[-1])<-55) and not plan.get("allow_silence"):
         raise SystemExit("Export is silent or too quiet. Check the microphone.")
     issues=[]
     loud=re.findall(r"\bI:\s+([-\d.]+) LUFS",log)
     peaks=re.findall(r"Peak:\s+([-\d.]+) dBFS",log)
-    if loud and not -20<=float(loud[-1])<=-12:
+    if loud and not plan.get("allow_silence") and not -20<=float(loud[-1])<=-12:
         issues.append("Speech mix outside the -20 to -12 LUFS review range.")
     if float(levels[-1])>=-.1 or (peaks and float(peaks[-1])>-.5):
         issues.append("Check audio peaks.")
@@ -117,7 +119,7 @@ def verify(target,plan,preview):
             issues.append(f"Very short insert near {shot['frame']/30:.2f}s. Check readability.")
     return dict(video=[v["width"],v["height"]],fps=float(rate),duration_difference_ms=round(skew*1000,1),
                 integrated_lufs=float(loud[-1]) if loud else None,true_peak_dbtp=float(peaks[-1]) if peaks else None,
-                peak_dbfs=float(levels[-1]),issues=issues,full_decode=True)
+                peak_dbfs=float(levels[-1]) if levels else None,issues=issues,full_decode=True)
 
 
 def cover_frame(plan,samples):

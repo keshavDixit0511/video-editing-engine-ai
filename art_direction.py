@@ -97,11 +97,11 @@ def arrange_graphics(plan, speaker=""):
         start = max(b,start)
 
 
-def place(plan, frame, asset, seconds, placement="auto"):
+def place(plan, frame, asset, seconds, placement="auto",end_tick=None):
     """An explicit placement replaces intersecting automatic or manual inserts."""
     if placement not in PLACEMENTS or not 0 <= frame < plan["frames"] or not .5<=seconds<=15:
         raise ValueError("Choose an insert length of 0.5 to 15 seconds.")
-    end = min(plan["frames"],frame+round(seconds*FPS))
+    end = min(plan["frames"],frame+round(seconds*FPS) if end_tick is None else end_tick)
     shot = dict(frame=frame,end=end,asset=asset,placement=placement,reason="manual")
     for current in plan["cutaways"]:
         if current["asset"]==asset and current["frame"]==frame and "match_frame" in current:

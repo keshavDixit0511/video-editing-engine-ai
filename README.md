@@ -26,7 +26,7 @@ Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste 
 
 ## Automatic updates
 
-**Studio 1.3.0** adds frame review and cuts up to 120 fps, face-aware caption placement, a **Skip models** option and faster rendering. If you have **Updates**, use the steps below to get these features without rerunning Setup. Upgrading from 1.2.1 reuses your installed dependencies and models.
+**Studio 1.4.0** fixes missing tail frames and captions after cuts. It adds a waveform timeline, undo and draft recovery, motion graphics, tracking for protected areas, stereo and silent footage support, larger portrait exports and batch rendering. Upgrading from 1.3.0 reuses your existing tools and models. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
 
 **Already using the first Windows installer?** If there is no **Updates** button next to Reels Studio, finish your export, close Studio and run the [new Windows setup](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe) **once**. It adds the updater to your existing installation and reuses its tools, models and projects. Keep using the same desktop shortcut. New installations include the updater.
 
@@ -122,14 +122,26 @@ These settings apply to **Studio** and `engine.cmd edit`. The separate Hyperfram
 
 1. In **Fine tune**, choose **Content**, **Caption font**, **Text motion** and **Color** before building a plan. Auto uses local speech terms and reference measurements. Explicit content presets set pacing and graphics. Choose a different preset before building a fresh plan. You can change font, motion and color on an existing plan.
 2. Set **Export FPS** to **source** to follow the average source rate up to 120, or pick 24, 25, 30, 50, 60, 90 or 120. A variable-rate recording exports at a constant rate. With **Smooth FPS** off, slower footage repeats frames while graphics animate at export speed. The optional FFmpeg motion interpolation estimates new images locally. It can be slow and introduce distortions. **B-roll ramp** eases playback speed on video inserts.
-3. Choose a portrait width. 720 and 1080 are recommended. 1440 and 2160 scale up the 1080-wide composition. The 540-wide preview defaults to at most 30 fps. Enable **Preview at export FPS** for exact single-frame review. **Pause** waits at the next frame and **Resume** continues in the same process.
+3. Choose a portrait width. 720 and 1080 are recommended. 1440 and 2160 process the camera image at the requested portrait size. Text, masks and graphic elements still use a 1080-wide design grid. A larger output cannot recover missing source detail. The 540-wide preview defaults to at most 30 fps. Enable **Preview at export FPS** for exact single-frame review. **Pause** waits at the next frame and **Resume** continues in the same process.
 4. Click **Preview**, then **Frames**. Use the arrow keys or slider. Click **Cut** to remove the displayed frame. For a range, choose **Mark start**, move to the final frame and click **Cut**. Both ends count. **Clear cuts** restores all such cuts. Changes affect video, mixed audio and SRT timing. Check wording when removing speech. Re-render before making another frame selection. Cuts stay at the same times when changing FPS, rounded to the nearest output boundary.
 5. For a product or an existing label, drag over the image in **Frames** and select **Protect**. The reserved rectangle stays fixed across the entire reel. Use **Clear areas** to reset it. Save the plan and preview again.
 6. Review **Check edit** before sharing. The renderer tracks detected faces and checks caption bounds on every output frame. It reserves a central area when detection fails. No tracker catches every face. A caption may move, shrink or be hidden if space runs out. A second layout pass can stabilize moving captions when a common safe location exists.
 
 Normal Auto Mix keeps the existing Faster Whisper, MediaPipe and CLIP tools on your PC. Frame scheduling, typography and style selection use local rules. No additional model, account or API key is required. The separate text-to-speech commands still require internet access.
 
-**Optional lighter edit** — Enable **Fine tune → Skip models** before building a plan, or add `--model-free` to `engine.cmd edit`. For captions, put a UTF-8 subtitle file like `take.srt` beside `take.mp4`. Use chronological, non-overlapping cues timed to the original recording. Word highlighting is approximate within a cue. Rebuild the plan after changing the SRT. Without subtitles, Studio uses pauses and reference pacing and exports without captions.
+### Editing the timeline in Studio 1.4
+
+- Click the waveform to set the playhead. Use **+** and **−** to zoom the timeline. Drag captions or inserts into empty time on the same track. Select a caption, insert, graphic, headline or transition row and press **Delete** to remove it.
+- Use **+ Text** or **+ Insert** at the playhead, even without a transcript. For an insert, clear the row selection by clicking the waveform first. Use **Art** for a short animated graphic. Graphics hide during B-roll and when their position is protected.
+- Use **FX** to choose a transition. The controls depend on the effect. For a gradual push, set a **Zoom** key of 0 at the beginning and another at the desired magnification later.
+- **Undo** and **Redo** use Ctrl+Z and Ctrl+Y. Studio keeps one local autosave in `.studio/autosave.edit.json`. Load it from the home screen or **Recover** before editing another project. Use **Save plan** for permanent copies.
+- Preview before opening **Frames**. Playback there is visual only. Use **Play video** to check audio. Draw a region and use **Track** for image-based motion tracking, or set **Key box** positions manually. Check the result at cuts. Tracking holds the last known position if it loses detail.
+- **Preview** reuses the current preview when the plan, settings and media file details are unchanged.
+- **Batch** renders saved plans in sequence using each plan's settings. Finished exports enter the reference library. Check individual review flags before publishing.
+
+Frame removals update the subtitle file and burned-in text while the original words remain in the saved plan for undo. Partially cut words need review. Imported SRT cues use a 30-unit-per-second timing grid. Audio-free recordings receive a silent track. Stereo recordings keep both channels. Available lettering depends on installed Windows fonts.
+
+**Optional lighter edit** — Enable **Fine tune → Skip models** before building a plan, or add `--model-free` to `engine.cmd edit`. For captions, put a UTF-8 subtitle file like `take.srt` beside `take.mp4`. Use chronological, non-overlapping cues timed to the original recording. Word highlighting is approximate within a cue. Rebuild the plan after changing the SRT. Without subtitles, Studio uses pauses and reference pacing. You can add captions manually.
 
 This option uses a center crop, a fixed upper-middle exclusion zone for captions, and keyword matching against local B-roll filenames. Use **Frames → Protect** for an off-center subject. It skips automatic transcription, subject tracking, masked headlines, filler and retake removal, and visual matching. **Find opening** needs subtitles. Saved plans retain this setting. The installer still supplies the original tools for normal edits.
 

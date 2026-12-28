@@ -1,5 +1,7 @@
 """Local editing decisions. Explicit user and reference choices take precedence."""
 import re
+import os
+from pathlib import Path
 from collections import Counter
 
 # Typeface, caption motion, words per line group, shot multiplier, zoom multiplier, grade
@@ -25,7 +27,16 @@ GRADES={
     "soft":((5,6,7),.93), "night":((4,-6,-7),1.05),
 }
 MOTIONS=("steady","fade","lift","slide","pop","bounce","focus","drift")
-FONTS=("Segoe UI","Segoe UI Black","Impact","Arial","Arial Black","Nirmala UI","Georgia")
+FONT_DIR=Path(os.environ.get("WINDIR","C:/Windows"))/"Fonts"
+FONT_FILES={"Segoe UI Black":"seguibl","Segoe UI":"segoeuib","Impact":"impact",
+            "Arial":"arialbd","Arial Black":"ariblk","Nirmala UI":"NirmalaB","Georgia":"georgiab",
+            "Calibri":"calibrib","Cambria":"cambriab","Candara":"Candarab","Comic Sans MS":"comicbd",
+            "Consolas":"consolab","Constantia":"constanb","Corbel":"corbelb","Courier New":"courbd",
+            "Ebrima":"ebrimabd","Gadugi":"gadugib","Palatino Linotype":"palab","Segoe Print":"segoeprb",
+            "Segoe Script":"segoescb","Tahoma":"tahomabd","Times New Roman":"timesbd","Trebuchet MS":"trebucbd",
+            "Verdana":"verdanab","Century Gothic":"GOTHICB","Agency FB":"AGENCYB","Rockwell":"ROCKB",
+            "Garamond":"GARABD","Bodoni MT":"BOD_B","Arial Narrow":"ARIALNB"}
+FONTS=tuple(k for i,(k,f) in enumerate(FONT_FILES.items()) if i<7 or (FONT_DIR/(f+".ttf")).is_file())
 TERMS={
     "finance":"revenue rupees money savings salary profit loss investment tax stocks loan emi lakh",
     "education":"steps tutorial learn explain lesson example mistakes guide tips first second",

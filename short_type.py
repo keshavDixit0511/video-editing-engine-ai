@@ -46,10 +46,11 @@ def event(start, end, tags, text):
 
 @lru_cache(maxsize=12)
 def metrics(font):
-    name={"Segoe UI Black":"seguibl.ttf","Segoe UI":"segoeuib.ttf","Impact":"impact.ttf",
-          "Arial":"arialbd.ttf","Arial Black":"ariblk.ttf","Nirmala UI":"NirmalaB.ttf",
-          "Georgia":"georgiaz.ttf"}.get(font,"segoeuib.ttf")
+    from creative import FONT_DIR, FONT_FILES
+    name=str(FONT_DIR/(FONT_FILES.get(font,"segoeuib")+".ttf"))
     try:
+        if font=="Nirmala UI" and (FONT_DIR/"Nirmala.ttc").is_file():
+            return ImageFont.truetype(str(FONT_DIR/"Nirmala.ttc"),160,index=1)
         return ImageFont.truetype(name,160)
     except OSError:
         return None
@@ -116,6 +117,11 @@ def nameplate(item,color):
     return lines
 
 
+def surviving_words(group,plan):
+    return [w for w in timed_words(group)
+            if shifted(plan,w["end"])-shifted(plan,w["start"])>1e-7]
+
+
 def captions(work,groups,profile,duration,lines_plan=None,speaker=None,plan=None):
     font=profile.get("typeface","Segoe UI Black")
     look=profile.get("look","clean")
@@ -133,10 +139,12 @@ def captions(work,groups,profile,duration,lines_plan=None,speaker=None,plan=None
         tiles.append(None)
     subs=[]
     for i,raw_group in enumerate(groups):
-        group=timed_words(raw_group)
+        group=surviving_words(raw_group,plan or {})
+        if not group:
+            continue
         setting=lines_plan[i] if lines_plan else {}
         start=group[0]["start"]
-        end=min(duration,group[-1]["end"]+6,groups[i+1][0]["start"] if i+1<len(groups) else duration)
+        end=min(duration,group[-1]["end"]+(0 if setting.get("exact") else 6),groups[i+1][0]["start"] if i+1<len(groups) else duration)
         phrase=" ".join(w["word"].strip() for w in group)
         begin,finish=shifted(plan or {},start),shifted(plan or {},end)
         if finish-begin>.03:

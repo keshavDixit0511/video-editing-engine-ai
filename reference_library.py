@@ -195,6 +195,10 @@ def select(items,words,seconds,observations):
         p,s,_=items[i]
         rank=1+sum(other[role]>scores[i][role] for other in scores)
         if role=="Pacing":
+            edges=[0,*p.get("cuts",[]),p["seconds"]]
+            lengths=[b-a for a,b in zip(edges,edges[1:]) if .33<=b-a<=12]
+            if len(lengths)>=2:
+                result["rhythm"]=[round(max(.45,min(2,d/median(lengths))),3) for d in lengths[:48]]
             basis=f"At {speed:.1f} words/s" if words else "Using a default pace without subtitles"
             why=(f"{basis}, the target was {target:.1f}s per shot. "
                  f"This clip ranked first at {s['shot']:.1f}s per shot. Detected cuts: {len(p['cuts'])}.")

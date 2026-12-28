@@ -3,6 +3,7 @@ from pathlib import Path
 
 import cv2
 import creative
+import motion
 import numpy as np
 
 from local_analysis import offline,signature
@@ -127,6 +128,7 @@ class Effects:
         self.plan,self.folder,self.samples=decision,folder,samples
         self.cap=self.asset=self.picture=None
         self.outgoing=None
+        self.transition=motion.Transition()
         self.count=0
         self.look=style.get("look","clean")
         self.hue=tuple(reversed(style["accent"]))
@@ -227,7 +229,7 @@ class Effects:
             # Partial protection on skin-like chroma, independent of luminance.
             small=cv2.resize(frame,(135,240))
             skin=cv2.inRange(cv2.cvtColor(small,cv2.COLOR_BGR2YCrCb),(0,131,77),(255,177,133))
-            cv2.resize(skin,(1080,1920),dst=self.skin_mask,interpolation=cv2.INTER_NEAREST)
+            cv2.resize(skin,frame.shape[1::-1],dst=self.skin_mask,interpolation=cv2.INTER_NEAREST)
             cv2.addWeighted(frame,.60,toned,.40,0,dst=self.grade_mix)
             cv2.copyTo(self.grade_mix,self.skin_mask,toned)
             frame=toned
@@ -239,14 +241,17 @@ class Effects:
             if -1.5<=age<0:
                 self.outgoing=frame.copy()
             if 0<=age<6 and self.outgoing is not None:
-                x=int((age+1)*219)
+                ratio=frame.shape[1]/1080
+                x=int((age+1)*219*ratio)
+                hh,ww=frame.shape[:2]
+                inset=round(180*ratio)
                 mask=np.zeros(frame.shape[:2],np.uint8)
-                cv2.fillConvexPoly(mask,np.int32([[x,0],[1080,0],[1080,1920],[x-180,1920]]),255)
+                cv2.fillConvexPoly(mask,np.int32([[x,0],[ww,0],[ww,hh],[x-inset,hh]]),255)
                 cv2.copyTo(self.outgoing,mask,frame)
-                cv2.line(frame,(x,0),(x-180,1920),self.hue,32,cv2.LINE_AA)
+                cv2.line(frame,(x,0),(x-inset,hh),self.hue,round(32*ratio),cv2.LINE_AA)
             if age>=6:
                 self.outgoing=None
-        return frame
+        return self.transition.paint(frame,i,event)
 
     def graphics(self,frame,i,source,faces,shot):
         from safe_type import overlap
@@ -256,6 +261,12 @@ class Effects:
             for call in self.plan["callouts"]:
                 age=i-call["frame"]
                 if not 0<=age<29:
+                    continue
+                if "shape" in call:
+                    from accents import draw
+                    box=draw(frame,call,age,self.hue,free)
+                    if box:
+                        self.occupied.append(box)
                     continue
                 anchor=interpolate(self.samples,source) or call["anchor"]
                 x=int(np.clip(anchor[0]*1080,140,885))

@@ -13,17 +13,22 @@ STEP = RATE // FPS
 
 def read_audio(path):
     with wave.open(str(path), "rb") as wav:
-        assert wav.getframerate() == RATE and wav.getnchannels() == 1
+        channels=wav.getnchannels()
+        assert wav.getframerate()==RATE and channels in (1,2) and wav.getsampwidth()==2
         data = np.frombuffer(wav.readframes(wav.getnframes()), "<i2")
-    return data[:len(data)//STEP*STEP].reshape(-1, STEP)
+    stride=STEP*channels
+    if len(data)%stride:
+        data=np.pad(data,(0,-len(data)%stride))
+    return data.reshape(-1,STEP,2) if channels==2 else data.reshape(-1,STEP)
 
 
 def audio_edit(path, audio, spans):
     with wave.open(str(path), "wb") as out:
-        out.setparams((1, 2, RATE, 0, "NONE", ""))
-        fade = np.linspace(0, 1, 240)
+        channels=2 if audio.ndim==3 else 1
+        out.setparams((channels,2,RATE,0,"NONE",""))
+        fade = np.linspace(0,1,240)[:,None]
         for a, b in spans:
-            piece = audio[a:b].copy().ravel()
+            piece = audio[a:b].copy().reshape(-1,channels)
             piece[:240] = piece[:240]*fade
             piece[-240:] = piece[-240:]*fade[::-1]
             out.writeframesraw(piece)
@@ -31,6 +36,7 @@ def audio_edit(path, audio, spans):
 
 def frame_power(audio):
     # Sum the squares per frame without allocating a float copy of the entire take.
+    audio=audio.reshape(len(audio),-1)
     return np.einsum("ij,ij->i", audio, audio, dtype=np.float64) / audio.shape[1]
 
 
@@ -50,7 +56,9 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
     quiet = level < np.clip(np.percentile(level, 15)+7, -48, -33)
     words = [dict(w) for w in speech_words(transcript) if w["start"] < n/FPS]
     manual_text = transcript.get('manual', False)
-    if (not words and not manual_text) or np.all(quiet):
+    if manual_text and np.all(quiet):
+        quiet[:]=False
+    if not manual_text and (not words or np.all(quiet)):
         raise SystemExit("No clear speech detected. Check the audio or try --language en or hi.")
     keep = np.ones(n, dtype=bool)
     changes, review = [], []
@@ -63,6 +71,22 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
 
     # Keep a little room for breaths. A low-energy interval inside a
     # high-confidence spoken word shouldn't cut a quiet syllable in half.
+    if manual_text:
+        # Protect supplied speech even where the recording is very quiet.
+        for w in words:
+            quiet[max(0,int(w["start"]*FPS)):math.ceil(w["end"]*FPS)]=False
+    # Keep quiet intervals with changing voice-band energy. Work on small
+    # blocks so long takes never need a spectrogram for the whole recording.
+    if manual_text and not words:
+        for start in range(0,n,240):
+            block=audio[start:start+240]
+            if block.ndim==3:
+                block=block.mean(axis=2)
+            band=np.abs(np.fft.rfft(block*np.hanning(STEP),axis=1))[:,4:134]
+            activity=np.sqrt(np.mean(band**2,axis=1))
+            floor=max(60,np.percentile(activity,10))
+            active=(activity>floor*3)&(level[start:start+len(block)]>-58)
+            quiet[start:start+len(block)]&=~active
     edges = np.flatnonzero(np.diff(np.r_[False, quiet, False])).reshape(-1, 2)
     for a, b in edges:
         if a == 0:
@@ -107,7 +131,14 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
     track = np.r_[0, np.cumsum(keep)]
     limit = round(seconds*FPS)
     if track[-1] > limit and manual_text:
-        remove(np.searchsorted(track, limit), n, 'duration limit')
+        stop=int(np.searchsorted(track,limit))
+        for w in words:
+            if w["start"]*FPS < stop < w["end"]*FPS:
+                stop=int(w["start"]*FPS)
+                if track[stop]<8:
+                    raise SystemExit("Increase the duration to include a complete subtitle word.")
+                break
+        remove(stop,n,"duration limit")
     elif track[-1] > limit:
         endings, breaks = [], []
         for j, w in enumerate(words):
@@ -145,7 +176,7 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
             final[-1]["end"] = max(final[-1]["end"],end)
         else:
             final.append(dict(word=w["word"], start=start, end=end,
-                              segment=bisect_right(ends,a)))
+                              cue=w.get('cue'),segment=bisect_right(ends,a)))
     if (not final and not manual_text) or track[-1] < 8:
         raise SystemExit("Too little usable speech. Check the take and selected time range.")
     clipped = np.count_nonzero(audio >= 32760) + np.count_nonzero(audio <= -32760)
@@ -159,6 +190,7 @@ def phrases(words, count):
     for w in words:
         text = "".join(x["word"] for x in group) + w["word"]
         if group and (len(text.strip()) > 21 or w["start"]-group[-1]["end"] > 11
+                      or w.get('cue') != group[-1].get('cue')
                       or w["segment"] != group[-1]["segment"]):
             groups.append(group)
             group = []

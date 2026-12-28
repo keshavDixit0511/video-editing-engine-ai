@@ -7,6 +7,8 @@ import queue
 import shutil
 import art_direction as art
 import render_clock
+import timeline_tools
+import short_type
 import creative
 import studio_update as updates
 import subprocess
@@ -188,6 +190,7 @@ class Studio:
         self.report=None
         self.video=None
         self.data=None
+        self.editor=timeline_tools.Timeline(self,ROOT)
         self.inputs={}
         self.buttons=[]
         def panel(parent,bg=BG):
@@ -205,6 +208,7 @@ class Studio:
         for title,fn in [("Open exports",lambda:os.startfile(ROOT/"export")),
                          ("References",lambda:os.startfile(ROOT/"style reference")),
                          ("B-roll",lambda:os.startfile(ROOT/"B-roll")),
+                         ("Batch",lambda:self.run('batch')),
                          ("Load edit",self.load)]:
             self.button(bar,title,fn).pack(side="right",padx=(6,0))
         if (ROOT/"Auto Mix Guide.html").is_file():
@@ -323,7 +327,7 @@ class Studio:
         self.precise=tk.BooleanVar()
         tk.Checkbutton(details,text="Preview at export FPS",variable=self.precise,bg=PANEL,fg=TEXT,
                        activebackground=PANEL,activeforeground=ACCENT,selectcolor=BG).pack(anchor="w",padx=12,pady=3)
-        self.label(details,"Preview uses 540p. Above 1080p, exports\nscale up the 1080p composition.",9,MUTED).pack(anchor="w",padx=16,pady=8)
+        self.label(details,"Preview uses 540p. Higher resolutions\nuse more memory and render time.",9,MUTED).pack(anchor="w",padx=16,pady=8)
         right=panel(main,PANEL)
         right.pack(side="left",expand=True,fill="both")
         self.defaults=self.current_settings()
@@ -345,9 +349,23 @@ class Studio:
         self.button(header,"Save plan",self.save).pack(side="right")
         self.summary=self.label(right,"",10,MUTED)
         self.summary.pack(anchor="w",padx=14)
-        self.timeline=tk.Canvas(right,height=92,bg=BG,bd=0,highlightthickness=0)
+        controls=panel(right,PANEL)
+        controls.pack(fill="x",padx=14,pady=(5,0))
+        for title,fn in [("Undo",self.editor.undo),("Redo",lambda:self.editor.undo(True)),
+                         ("+ Text",self.editor.add_text),("Art",self.editor.art),("FX",self.editor.effect),("Zoom",self.editor.zoom_key),("−",lambda:self.editor.magnify(.5)),
+                         ("+",lambda:self.editor.magnify(2)),("Recover",self.editor.recover)]:
+            button=self.button(controls,title,fn)
+            button.configure(padx=5)
+            button.pack(side="left",padx=(0,4))
+        self.cursor=self.label(controls,"",9,MINT)
+        self.cursor.pack(side="right")
+        self.timeline=tk.Canvas(right,height=113,bg=BG,bd=0,highlightthickness=0)
         self.timeline.pack(fill="x",padx=14,pady=(10,7))
         self.timeline.bind("<Configure>",self.draw_timeline)
+        self.timeline.bind("<Button-1>",lambda e:None if self.editor.drag else self.editor.seek(e))
+        self.timeline.bind("<ButtonRelease-1>",self.editor.end)
+        win.bind("<Control-z>",lambda e:self.editor.undo())
+        win.bind("<Control-y>",lambda e:self.editor.undo(True))
         self.treebar=panel(right,PANEL)
         self.treebar.pack(fill="x",padx=14,pady=(0,6))
         self.track=tk.StringVar(value="All tracks")
@@ -371,6 +389,7 @@ class Studio:
         self.tree.bind("<Double-1>",self.change)
         self.tree.bind("<<TreeviewSelect>>",self.draw_timeline)
         self.tree.bind("<ButtonRelease-1>",lambda e:self.status.configure(text=self.tree.set(self.tree.focus(),"info")) if self.tree.focus() and not self.busy else None)
+        self.tree.bind("<Delete>",self.remove_selected)
         self.tree.bind("<Return>",lambda e:self.change(None))
         self.tree.tag_configure("Caption",foreground="#d3c8ff")
         self.tree.tag_configure("Transition",foreground=MINT)
@@ -410,6 +429,8 @@ class Studio:
     def welcome(self):
         p=self.home
         recent=sorted((ROOT/"export").glob("*.edit.json"),key=lambda path:path.stat().st_mtime,reverse=True)[:3]
+        if self.editor.path.is_file():
+            recent=[self.editor.path,*recent[:2]]
         if recent:
             shelf=self.panel(p,PANEL)
             shelf.pack(side="bottom",fill="x",padx=20,pady=(5,18))
@@ -548,11 +569,14 @@ class Studio:
         c.delete("all")
         width=max(10,c.winfo_width()-108)
         duration=max(.01,self.data["output_seconds"])
+        left=self.editor.left
+        duration/=self.editor.zoom
+        self.cursor.configure(text=f"{self.editor.position:.3f}s   {self.editor.zoom:g}×")
         def at(frame):
-            return 82+round(min(1,max(0,render_clock.shifted(self.data["timeline"],frame)/30/duration))*width)
+            return 82+round(min(1,max(0,(render_clock.shifted(self.data["timeline"],frame)/30-left)/duration))*width)
         for i in range(6):
             x=82+width*i/5
-            c.create_text(x,12,text=f"{duration*i/5:.1f}s",font=("Segoe UI",8),fill=MUTED)
+            c.create_text(x,12,text=f"{left+duration*i/5:.2f}s",font=("Segoe UI",8),fill=MUTED)
             c.create_line(x,23,x,86,fill=FIELD)
         for i,(title,color) in enumerate([("Caption",ACCENT),("Graphics",MINT),("B-roll",PEACH)]):
             c.create_text(10,32+i*21,text=title,font=("Segoe UI",9),fill=color,anchor="w")
@@ -560,12 +584,26 @@ class Studio:
             lane={"Caption":0,"B-roll":2}.get(self.tree.set(row,"kind"),1)
             x=at(item["frame"])
             end=at(item.get("end",item["frame"]+3))
+            if end<=82 or x>=82+width:
+                continue
             y=25+21*lane
             clip=c.create_rectangle(x,y,max(x+3,end-2),y+14,fill=(ACCENT,MINT,PEACH)[lane],
                                     outline=TEXT if row in self.tree.selection() else "",width=2)
             c.tag_bind(clip,"<Enter>",lambda e:c.configure(cursor="hand2"))
             c.tag_bind(clip,"<Leave>",lambda e:c.configure(cursor=""))
-            c.tag_bind(clip,"<Button-1>",lambda e,r=row:self.jump(r))
+            c.tag_bind(clip,"<Button-1>",lambda e,r=row:self.editor.begin(e,r))
+        c.create_text(10,98,text="Audio",font=("Segoe UI",9),fill=MUTED,anchor="w")
+        plan=self.data["timeline"]
+        points=[]
+        peaks=plan.get("waveform",[])
+        for px in range(0,width,3):
+            t=render_clock.original(plan,left+duration*px/width)
+            amp=peaks[int(t)] if 0<=int(t)<len(peaks) else 0
+            points.extend([82+px,98-amp,82+px,98+amp])
+        c.create_line(*points,fill="#7298ba")
+        x=82+width*(self.editor.position-left)/duration
+        if 82<=x<=82+width:
+            c.create_line(x,21,x,112,fill=TEXT,width=2)
 
     def jump(self,row):
         self.track.set("All tracks")
@@ -642,11 +680,16 @@ class Studio:
         self.home.pack_forget()
         self.workspace.pack(fill="both",expand=True)
         self.data,self.report=data,path
+        if loaded or not getattr(self,'reuse_history',False):
+            self.editor.reset()
+        else:
+            self.editor.last=timeline_tools.snapshot(data)
         self.dirty=False
         self.settings=self.current_settings()
         self.review()
         base=str(path)[:-len(".edit.json")]
         self.video=Path(base+".mp4")
+        self.preview_stamp=None
         self.highlight_step("render" if self.video.is_file() else "preview")
         jpg=Path(base+".review.jpg")
         if jpg.is_file():
@@ -686,18 +729,27 @@ class Studio:
         for a,b in timeline.get("frame_cuts",[]):
             add(render_clock.shifted(timeline,a)/30,"Frame cut",f"Removed {(b-a)/30:.4f} s")
         for line in timeline["captions"]:
-            add(stamp(line),"Caption",line["text"],line)
+            line.setdefault("words",[dict(start=line["frame"],end=line["end"],word=line["text"])])
+            visible=short_type.surviving_words(line["words"],timeline)
+            if visible:
+                add(render_clock.shifted(timeline,visible[0]["start"])/30,"Caption",
+                    " ".join(w["word"].strip() for w in visible),line)
         for title in timeline["titles"]:
             hidden="  ·  hidden by insert" if title.get("end")==title["frame"] else ""
             add(stamp(title),"Headline",title["word"]+hidden,title)
         if timeline.get("lower_third"):
             item=timeline["lower_third"]
             add(stamp(item),"Speaker",item["name"]+"   "+item["role"])
+        for tick,amount in timeline.get("zoom_keys",[]):
+            add(render_clock.shifted(timeline,tick)/30,"Zoom",f"{amount*100:.0f}% extra zoom")
         for ev in timeline["events"]:
             add(stamp(ev),"Transition",ev["kind"]+("  ·  covered" if ev.get("covered") else ""),ev)
         for s in timeline["cutaways"]:
             info=f"{s['asset']}  ·  {(s['end']-s['frame'])/30:.1f}s  ·  {s.get('placement','auto')}  ·  {s.get('reason','')}"
             add(stamp(s),"B-roll",info,s)
+        for graphic in timeline.get("callouts",[]):
+            if "shape" in graphic:
+                add(stamp(graphic),"Art"," · ".join(graphic[k] for k in ("shape","color","entry","slot")),graphic)
         for h in data["story"]["hook_options"]:
             add(h["start"],"Hook raw",h["text"])
         for note in data["story"]["notes"]:
@@ -710,15 +762,19 @@ class Studio:
         self.draw_timeline()
         self.summary.configure(text=f"{data['output_seconds']:.1f}s   /   {count}   /   {mix.get('look','classic').title()}")
 
-    def edited(self,message):
+    def edited(self,message,remember=True):
         self.dirty=True
         plan=self.data["timeline"]
+        length=round(render_clock.shifted(plan,plan['frames'])/30,5)
+        self.data['output_seconds']=length
+        self.editor.position=timeline_tools.snap(plan,self.editor.position)
+        self.editor.left=min(self.editor.left,max(0,length-length/self.editor.zoom))
         plan.pop("caption_anchors",None)
         self.data.pop("checks",None)
         self.data["graphics_notes"]=[]
         art.arrange_graphics(plan,self.data["recipe"].get("speaker",""))
         self.review()
-        self.status.configure(text=message+"   Save plan or preview to keep your changes.")
+        self.status.configure(text=message+"   "+self.editor.record(remember))
 
     def save(self):
         if not self.data:
@@ -744,6 +800,7 @@ class Studio:
                 return
             plan.pop("checks",None)
             out.write_text(json.dumps(plan,indent=2,ensure_ascii=False),encoding="utf8")
+            self.reuse_history=True
             self.show(out)
             self.status.configure(text="Saved "+out.name)
 
@@ -764,11 +821,9 @@ class Studio:
         if row is None:
             row=next(iter(self.tree.selection()),None)
         cue=getattr(self,"rows",{}).get(row,{})
-        if "text" not in cue and "asset" not in cue:
-            self.status.configure(text="Select a caption or B-roll row in the plan first.")
-            return
         plan=self.data["timeline"]
-        frame=cue["frame"]
+        frame=cue.get("frame",render_clock.original(plan,self.editor.position))
+        start=render_clock.shifted(plan,frame)/30
         old=next((s for s in plan["cutaways"] if s["frame"]<=frame<s["end"]),None)
         folder=Path(self.data["recipe"]["broll"])
         pop=tk.Toplevel(self.win,bg=BG)
@@ -776,10 +831,10 @@ class Studio:
         pop.transient(self.win)
         pop.grab_set()
         pop.bind("<Escape>",lambda e:pop.destroy())
-        self.label(pop,f"Insert at {frame/30:.2f}s",15,TEXT,True).pack(anchor="w",padx=20,pady=(16,6))
+        self.label(pop,f"Insert at {start:.3f}s",15,TEXT,True).pack(anchor="w",padx=20,pady=(16,6))
         self.label(pop,"Keep the recorded voice. Overlapping inserts will be replaced.",10,MUTED).pack(anchor="w",padx=20)
         path=tk.StringVar(value=str(folder/old["asset"]) if old else "")
-        length=tk.StringVar(value=str(round((old["end"]-frame)/30,3)) if old else "1.8")
+        length=tk.StringVar(value=str(round(render_clock.shifted(plan,old['end'])/30-start,3)) if old else "1.8")
         mode=tk.StringVar(value=old.get("placement","auto") if old else "auto")
         def browse():
             choice=filedialog.askopenfilename(parent=pop,initialdir=folder,title="Choose local media",
@@ -812,7 +867,7 @@ class Studio:
                         raise ValueError("For this custom asset folder, choose a file already in the folder.")
                     with source.open("rb") as src,(folder/source.name).open("xb") as dst:
                         shutil.copyfileobj(src,dst)
-                art.place(plan,frame,source.name,seconds,mode.get())
+                art.place(plan,frame,source.name,seconds,mode.get(),render_clock.original(plan,start+seconds))
             except FileExistsError:
                 messagebox.showerror("Insert","That filename already exists in B-roll. Select that file or rename your new one.",parent=pop)
                 return
@@ -876,11 +931,30 @@ class Studio:
         box.configure(state="disabled")
         return pop
 
+    def remove_selected(self,event):
+        if self.busy or not self.tree.selection():
+            return
+        item=self.rows.get(self.tree.selection()[0])
+        if not item:
+            return
+        plan=self.data["timeline"]
+        for track in ("captions","events","titles","cutaways","callouts"):
+            if item in plan[track]:
+                plan[track].remove(item)
+                if track=="captions":
+                    plan["captions_disabled"]=not plan[track]
+                    plan["titles"]=[x for x in plan["titles"] if x.get("custom") or x.get("caption_frame",x["frame"])!=item["frame"]]
+                    plan["callouts"]=[x for x in plan["callouts"] if "shape" in x or x["frame"]!=item["frame"]]
+                self.edited("Removed selection. Undo to restore.")
+                return
+
     def change(self,event):
         row=self.tree.identify_row(event.y) if event else self.tree.focus()
         if self.busy or row not in getattr(self,"rows",{}):
             return
         line=self.rows[row]
+        if "shape" in line:
+            return self.editor.art(line)
         if "asset" in line:
             return self.insert(row)
         if "word" in line:
@@ -890,14 +964,24 @@ class Studio:
                 self.edited("Headline changed.")
             return
         if "kind" in line:
-            new=simpledialog.askstring("Transition","Choose push, rack, whip, wipe, match or none",initialvalue=line["kind"])
-            if new in {"match","rack","wipe","push","whip","none"}:
-                line["kind"]=new
-                self.edited("Transition changed.")
+            self.editor.effect(line)
             return
-        text=simpledialog.askstring("Edit caption","Wording for the next render",initialvalue=line["text"])
+        words=short_type.timed_words(line["words"])
+        visible=short_type.surviving_words(words,self.data["timeline"])
+        text=simpledialog.askstring("Edit caption","Wording for the next render",
+                                    initialvalue=" ".join(w["word"].strip() for w in visible))
         if text and text.strip():
-            line["text"]=text.strip()
+            if len(visible)!=len(words) and len(text.split())!=len(visible):
+                messagebox.showinfo("Caption timing","Keep one replacement per visible word or undo the cut first.")
+                return
+            if len(visible)==len(text.split()):
+                for word,part in zip(visible,text.split()):
+                    word["word"]=" "+part
+                line["words"]=words
+                line["text"]=" ".join(w["word"].strip() for w in words)
+            else:
+                line["text"]=text.strip()
+                line["words"]=[dict(start=line["frame"],end=line["end"],word=text.strip())]
             for title in self.data["timeline"]["titles"]:
                 if not title.get("custom") and title.get("caption_frame",title["frame"])==line["frame"] and title["word"].casefold() not in text.casefold():
                     title["word"]=max(text.strip().split(),key=len).strip(".,?!").upper()
@@ -994,16 +1078,33 @@ class Studio:
     def run(self,mode):
         if self.busy or (mode=="plan" and not self.replace_allowed()):
             return
+        if (mode=="preview" and self.video and self.video.is_file() and getattr(self,"preview_stamp",None)
+                and self.settings==self.current_settings()
+                and self.preview_stamp==timeline_tools.preview_key(ROOT,self.data,self.video,self.precise.get())):
+            self.status.configure(text="Preview unchanged. Reusing your last render.")
+            self.play()
+            return
         try:
-            cmd=self.command(mode)
+            if mode=="batch":
+                paths=filedialog.askopenfilenames(title="Export saved plans in sequence",initialdir=ROOT/"export",
+                                                 filetypes=[("Edit plans","*.edit.json")])
+                if not paths:
+                    return
+                commands=[[sys.executable,"-u",str(ROOT/"engine.py"),"edit","--name",Path(path).name[:-10]+"-final","--plan",path]
+                          for path in paths]
+            else:
+                commands=[self.command(mode)]
         except ValueError as e:
             self.status.configure(text=str(e))
             return
+        self.running_mode=mode
+        self.running_precise=self.precise.get()
         self.busy=True
         self.pause_path.unlink(missing_ok=True)
         if mode!="plan":
             self.pause_button.configure(text="Pause")
             self.pause_button.pack(side="right",before=self.steps["render"],padx=4)
+        self.reuse_history=bool(self.data and mode!='plan')
         self.running_settings=self.current_settings()
         self.progress.place(x=0,y=0,relwidth=1,height=3)
         self.progress.start(18)
@@ -1012,20 +1113,34 @@ class Studio:
             b.configure(state="disabled")
         def worker():
             last="Could not start the editor."
-            path=None
-            try:
-                with subprocess.Popen(cmd,cwd=ROOT,env=dict(os.environ,REELS_PAUSE=str(self.pause_path)),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                         text=True,encoding="utf8",errors="replace",creationflags=subprocess.CREATE_NO_WINDOW) as proc:
-                    for line in proc.stdout:
-                        if line.startswith("INFO:") or not line.strip():
-                            continue
-                        last=line.strip()
-                        if last.endswith(".edit.json"):
-                            path=Path(last)
-                        self.queue.put(("progress",last))
-                self.queue.put(("done",path if proc.returncode==0 and path else None,last))
-            except Exception as e:
-                self.queue.put(("done",None,str(e)))
+            completed=0
+            errors=[]
+            for index,cmd in enumerate(commands,1):
+                path=None
+                self.queue.put(("progress",f"Rendering {index} of {len(commands)}"))
+                try:
+                    with subprocess.Popen(cmd,cwd=ROOT,env=dict(os.environ,REELS_PAUSE=str(self.pause_path)),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                             text=True,encoding="utf8",errors="replace",creationflags=subprocess.CREATE_NO_WINDOW) as proc:
+                        for line in proc.stdout:
+                            if line.startswith("INFO:") or not line.strip():
+                                continue
+                            last=line.strip()
+                            if last.endswith(".edit.json"):
+                                path=Path(last)
+                            self.queue.put(("progress",last))
+                    if proc.returncode or not path:
+                        path=None
+                        errors.append(f"{Path(cmd[-1]).name} — {last}")
+                    else:
+                        completed+=1
+                except Exception as e:
+                    last=str(e)
+                    path=None
+                    errors.append(last)
+            if mode=="batch":
+                self.queue.put(("batch",None,f"Exported {completed} of {len(commands)} saved plans.",errors))
+            else:
+                self.queue.put(("done",path,last))
         threading.Thread(target=worker,daemon=True).start()
 
     def poll(self):
@@ -1047,9 +1162,15 @@ class Studio:
                 self.busy=False
                 for b in self.buttons:
                     b.configure(state="normal")
-                if msg[1]:
+                if msg[0]=="batch":
+                    self.status.configure(text=msg[2])
+                    if msg[3]:
+                        messagebox.showwarning("Batch review","\n".join(msg[3]))
+                elif msg[1]:
                     self.show(msg[1])
                     self.settings=self.running_settings
+                    if self.running_mode=="preview":
+                        self.preview_stamp=timeline_tools.preview_key(ROOT,self.data,self.video,self.running_precise)
                     if self.data.get("checks",{}).get("video",[0])[0]>=720:
                         self.status.configure(text="Exported. Your reel and template are also in style reference / Studio edits.")
                     else:

@@ -73,24 +73,28 @@ def align(beats, spans):
 
 def write(path,audio):
     with wave.open(str(path),"wb") as f:
-        f.setparams((1,2,RATE,0,"NONE",""))
+        f.setparams((audio.shape[1] if audio.ndim==2 else 1,2,RATE,0,"NONE",""))
         f.writeframes(np.int16(np.clip(audio,-.98,.98)*32767))
 
 
 def mix(root,work,decision,music,level,clean,sfx):
     frames=decision["frames"]
+    channels=decision.get("channels",1)
+    if decision.get("allow_silence") and not sfx:
+        write(work/"mix.wav",np.zeros((frames*STEP,channels),np.float32))
+        return
     filters="highpass=f=70"
     if clean:
         filters+=",afftdn=nr=8:nf=-42:tn=1,agate=threshold=0.010:ratio=1.6:range=0.4:attack=6:release=160,equalizer=f=3050:t=q:w=1.3:g=1.5"
         filters+=",deesser=i=0.16:m=0.28,acompressor=threshold=0.17:ratio=1.6:attack=12:release=140"
     filters+=f",loudnorm=I=-16:TP=-2:LRA=10,aresample=48000,asetpts=N/SR/TB,apad=whole_len={frames*STEP},atrim=end_sample={frames*STEP}"
     subprocess.run(["ffmpeg","-v","error","-nostdin","-i",str(work/"edit.wav"),"-af",filters,
-                    str(work/"voice.wav")],check=True)
+                    "-ac",str(channels),str(work/"voice.wav")],check=True)
     src=read_audio(work/"voice.wav").astype(np.float32)
     src/=32768
     if len(src)!=frames:
         raise SystemExit("Unexpected processed audio length.")
-    voice=src.ravel()
+    voice=src.reshape(-1,channels)
     if music:
         shift=decision.get("music_offset",0)*STEP
         bed=sample(music,(len(voice)+shift)/RATE,RATE,True)[shift:shift+len(voice)]
@@ -108,7 +112,7 @@ def mix(root,work,decision,music,level,clean,sfx):
         ramp=np.linspace(0,1,STEP,endpoint=False,dtype=np.float32)
         for i,chunk in enumerate(bed.reshape(frames,STEP)):
             target=gain[i+1] if i+1<frames else 0
-            src[i] += chunk*norm*(gain[i]+(target-gain[i])*ramp)
+            voice[i*STEP:(i+1)*STEP]+=(chunk*norm*(gain[i]+(target-gain[i])*ramp))[:,None]
     if sfx:
         custom=next((p for p in sorted((root/"Sound effects").glob("*")) if p.suffix.lower() in AUDIO),None)
         if custom:
@@ -123,8 +127,8 @@ def mix(root,work,decision,music,level,clean,sfx):
             for ev in decision["events"]:
                 if ev.get("covered") or ev["kind"] in {"match","none"}:
                     continue
-                a=max(0,ev["frame"]*STEP-len(sound)//2)
+                a=max(0,round(ev["frame"]*STEP)-len(sound)//2)
                 b=min(a+len(sound),len(voice))
-                voice[a:b]+=sound[:b-a]
+                voice[a:b]+=sound[:b-a,None]
     voice *= min(1,.89/max(.01,float(np.max(np.abs(voice)))))
     write(work/"mix.wav",voice)

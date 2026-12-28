@@ -45,7 +45,7 @@ def subtitles(take, start, duration):
                 low = max(0, a + j*step - start)
                 high = min(duration, a + (j+1)*step - start)
                 if low < high:
-                    words.append(dict(word=" "+part, start=low, end=high))
+                    words.append(dict(word=" "+part, start=low, end=high, cue=i))
             if words:
                 segments.append(dict(words=words, text="".join(w["word"] for w in words)))
     return dict(manual=True, segments=segments, text="".join(s["text"] for s in segments).strip())

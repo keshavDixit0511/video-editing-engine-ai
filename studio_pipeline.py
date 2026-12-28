@@ -1,5 +1,8 @@
 """Plan once, review, and render locally. Heavy inference never overlaps encoding."""
 import json
+import math
+import wave
+from copy import deepcopy
 from fractions import Fraction
 from pathlib import Path
 import re
@@ -11,6 +14,8 @@ import decisions
 import director_fx
 from local_analysis import offline, signature, transcribe
 import manual_media
+import motion
+import accents
 import quality
 import render_clock
 import reference_library
@@ -29,7 +34,7 @@ def validate(plan,style,audio,assets):
             or any(not 0<=a<b<=len(audio) for a,b in spans)
             or any(a<c for (_,c),(a,_) in zip(spans,spans[1:]))):
         raise SystemExit("Invalid timeline. Use --remove to change the source cuts, then regenerate the plan.")
-    if (not plan["captions"] and not plan.get("model_free")) or style["typeface"] not in creative.FONTS:
+    if (not plan["captions"] and not plan.get("model_free") and not plan.get('captions_disabled')) or style["typeface"] not in creative.FONTS:
         raise SystemExit("The plan needs captions and a supported font.")
     if not (0.25<=style["shot"]<=20 and 32<=style["font"]<=150 and
             len(style["accent"])==3 and all(isinstance(c,int) and 0<=c<=255 for c in style["accent"])):
@@ -56,20 +61,64 @@ def validate(plan,style,audio,assets):
     for title in plan["titles"]:
         if not 0<=title["frame"]<total or not title["word"].strip() or len(title["word"])>32:
             raise SystemExit("Check the headline text or timing.")
+    for name,count in (("zoom_keys",2),("area_keys",5),("track_keys",5)):
+        last=-1
+        for key in plan.get(name,[]):
+            if len(key)!=count or not last<key[0]<total:
+                raise SystemExit("Invalid motion keyframe.")
+            last=key[0]
+            if count==2 and not 0<=key[1]<=1:
+                raise SystemExit("Invalid zoom keyframe.")
+            if count==5 and not (0<=key[1]<key[3]<=1080 and 0<=key[2]<key[4]<=1920):
+                raise SystemExit("Invalid protection keyframe.")
+    for item in plan["callouts"]:
+        if "shape" in item and not (item["shape"] in accents.SHAPES and item.get("color") in accents.COLORS
+                and item.get("entry") in accents.ENTRIES and item.get("slot") in accents.SLOTS
+                and 0<=item["frame"]<total):
+            raise SystemExit("Check the motion graphic settings.")
     for e in plan["events"]:
-        if e["kind"] not in {"match","rack","wipe","push","whip","none"} or not 0<=e["frame"]<total:
+        if (e["kind"] not in motion.KINDS or not 0<=e["frame"]<total
+                or not 2<=e.get("duration",8)<=30 or not 0<=e.get("strength",1)<=1):
             raise SystemExit("Invalid transition in the edit plan.")
     end=0
     for shot in sorted(plan["cutaways"],key=lambda s:s["frame"]):
         if (shot.get("placement","auto") not in art.PLACEMENTS or shot["frame"]<end
                 or not isinstance(shot.get("match_frame",0),int) or shot.get("match_frame",0)<0
-                or not isinstance(shot["frame"],int) or not isinstance(shot["end"],int)):
+                or not isinstance(shot["frame"],(int,float)) or not isinstance(shot["end"],(int,float))):
             raise SystemExit("Check B-roll position and remove overlapping inserts.")
         end=shot["end"]
         path=(assets/shot["asset"]).resolve()
         if (path.parent!=assets.resolve() or not path.is_file() or not 0<=shot["frame"]<shot["end"]<=total
                 or path.suffix.lower() not in director_fx.IMAGES|director_fx.MOVIES):
             raise SystemExit("B-roll must be a local image or clip in the chosen asset folder.")
+
+
+def render_view(plan,notes):
+    """Resolve deleted words and dependent graphics without destroying undo data."""
+    if not render_clock.all_cuts(plan):
+        return plan
+    result=deepcopy(plan)
+    result["captions"]=[]
+    changed=set()
+    for line in plan["captions"]:
+        before=short_type.timed_words(line["words"])
+        kept=short_type.surviving_words(line["words"],plan)
+        if len(kept)!=len(before):
+            changed.add(line["frame"])
+        if not kept:
+            continue
+        if any(render_clock.shifted(plan,w["end"])-render_clock.shifted(plan,w["start"])
+               <w["end"]-w["start"]-1e-6 for w in kept):
+            notes.append(f"Cut inside a word near {render_clock.shifted(plan,line['frame'])/30:.2f}s. Check the caption.")
+        result["captions"].append(dict(line,words=kept,text=" ".join(w["word"].strip() for w in kept),
+                                       frame=kept[0]["start"],end=kept[-1]["end"]))
+    if changed:
+        result.pop("caption_anchors",None)
+        result["titles"]=[t for t in plan["titles"] if t.get("custom") or t.get("caption_frame",t["frame"]) not in changed]
+        result["callouts"]=[c for c in plan["callouts"] if "shape" in c or c["frame"] not in changed]
+        result["cutaways"]=[c for c in plan["cutaways"] if c.get("reason")=="manual" or c["frame"] not in changed]
+        notes.append("Removed cut words and suppressed automatic graphics linked to changed captions.")
+    return result
 
 
 def process(args,work,report,refs,cuts,fixes,meter):
@@ -83,16 +132,33 @@ def process(args,work,report,refs,cuts,fixes,meter):
         window = recipe.get("window", window)
     elif args.best:
         window = max(300,window)
-    video,_=quality.probe(take)
+    video,sound=quality.probe(take)
     dims=quality.dimensions(video)
     print("Analyzing",take.name,flush=True)
     audiofile=work/"recording.wav"
-    subprocess.run(["ffmpeg","-nostdin","-v","error","-ss",str(args.start),"-i",str(take),
-        "-map","0:a:0","-t",str(window),"-af","aresample=48000:async=1:first_pts=0",
-        "-ac","1","-c:a","pcm_s16le",str(audiofile)],check=True)
+    duration=video.get("duration")
+    if duration is None and sound is None:
+        duration=subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration",
+                                          "-of","csv=p=0",str(take)],text=True).strip()
+    known_duration=duration and duration!='N/A'
+    if known_duration:
+        window=min(window,float(duration)-args.start)
+    if window<=0:
+        raise SystemExit("The selected start is beyond the video.")
+    channels=min(2,sound.get("channels",1)) if sound else 1
+    source_args=(["-ss",str(args.start),"-i",str(take),"-map","0:a:0"] if sound else
+                 ["-f","lavfi","-i","anullsrc=r=48000:cl=mono"])
+    audio_filters="aresample=48000:async=1:first_pts=0"
+    if known_duration and sound:
+        audio_filters+=",apad"
+    subprocess.run(["ffmpeg","-nostdin","-v","error",*source_args,"-t",str(window),
+        "-af",audio_filters,"-ac",str(channels),"-c:a","pcm_s16le",str(audiofile)],check=True)
+    with wave.open(str(audiofile)) as wav:
+        samples=wav.getnframes()
     audio=tl.read_audio(audiofile)
-    ident=dict(file=source,start=args.start,duration=len(audio)/tl.FPS)
-    model_free=args.model_free or bool(report and report["timeline"].get("model_free"))
+    ident=dict(file=source,start=args.start,duration=samples/tl.RATE,channels=channels)
+    silent=not audio.any()
+    model_free=silent or args.model_free or bool(report and report["timeline"].get("model_free"))
     observations=(manual_media.measure(take,args.start,ident["duration"]) if model_free
                   else offline("scan",work,dict(**ident,dims=dims)))
     if report is not None:
@@ -127,8 +193,9 @@ def process(args,work,report,refs,cuts,fixes,meter):
             style=art.standalone("clean" if args.look=="auto" else args.look)
         transcript=(manual_media.subtitles(take,args.start,ident["duration"]) if model_free
                     else transcribe(audiofile,work,args.language,args.hint,ident))
+        whole=[(math.ceil(a*tl.FPS)/tl.FPS,math.floor(b*tl.FPS)/tl.FPS) for a,b in cuts]
         spans,words,changes,review,story=decisions.editorial(audio,transcript,observations,args.seconds,
-            cuts,args.keep_retakes or model_free,args.best,args.tight and not model_free)
+            whole,args.keep_retakes or model_free,args.best,args.tight and not model_free)
         if fixes:
             for w in words:
                 w["word"]=re.sub(r"[\w\u0900-\u097f]+",lambda m:fixes.get(m[0].casefold(),m[0]),w["word"])
@@ -146,7 +213,12 @@ def process(args,work,report,refs,cuts,fixes,meter):
         music,beats=short_sound.choose(ROOT,args.music,seconds,style["shot"],reference_rate)
         offset,beats=short_sound.align(beats,spans)
         plan=decisions.arrange(words,spans,style,observations,beats,not args.no_titles)
+        plan["frame_cuts"]=render_clock.manual_edges(spans,cuts)
         plan["model_free"]=model_free
+        import numpy as np
+        peaks=np.sqrt(tl.frame_power(audio))
+        wave_scale=max(1,float(np.percentile(peaks,98)))
+        plan["waveform"]=np.clip(np.rint(np.sqrt(np.concatenate([peaks[a:b] for a,b in spans])/wave_scale)*10),0,10).astype(int).tolist()
         plan["music_offset"]=offset
         if not args.no_broll:
             plan["cutaways"]=director_fx.cutaways(args.broll,plan,work)
@@ -174,6 +246,9 @@ def process(args,work,report,refs,cuts,fixes,meter):
         plan["model_free"]=True
         plan["titles"]=[]
         report["recipe"].setdefault("controls",{})["model-free"]=True
+    plan["pad_samples"]=len(audio)*tl.STEP-samples if plan["spans"] and plan["spans"][-1][1]==len(audio) else 0
+    plan["channels"]=channels
+    plan["allow_silence"]=silent and not music
     validate(plan,style,audio,args.broll)
     plan["interpolate"]=args.interpolate or plan.get("interpolate",False)
     plan["ramp"]=args.ramp or plan.get("ramp",False)
@@ -182,9 +257,11 @@ def process(args,work,report,refs,cuts,fixes,meter):
     speaker=report["recipe"].get("speaker","")
     art.arrange_graphics(plan,speaker)
     report["graphics_notes"]=[]
+    if silent:
+        report["graphics_notes"].append("No recorded sound. Using visual timing and any supplied subtitles.")
     if model_free:
         report["graphics_notes"].append("Center crop with a fixed text exclusion zone. Use Frames to protect additional areas.")
-        if not plan["captions"]:
+        if not plan["captions"] and not plan.get('captions_disabled'):
             report["graphics_notes"].append(f"For captions, add {take.stem}.srt beside the video and rebuild the plan.")
         elif report.get("speech_backend")=="SRT":
             report["graphics_notes"].append("Word timing is estimated within subtitle cues. Review before exporting.")
@@ -194,7 +271,9 @@ def process(args,work,report,refs,cuts,fixes,meter):
         else:
             report["graphics_notes"].append("Export rate exceeds the recording. Camera frames repeat while effects run at export FPS.")
     if plan["render_size"][0]>1080:
-        report["graphics_notes"].append("High-resolution output uses a 1080p composition scaled at export.")
+        dims=quality.dimensions(video,plan["render_size"][0])
+        if any(a<b for a,b in zip(dims,plan["render_size"])):
+            report["graphics_notes"].append("The source is smaller than the requested canvas. Camera detail will be upscaled.")
     if speaker and not plan.get("lower_third"):
         report["graphics_notes"].append("No clear reading window for the speaker name. Shorten an opening insert or hide titles.")
     if any(t["frame"]==t["end"] for t in plan["titles"]):
@@ -203,6 +282,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
     print(f"Plan: {len(plan['spans'])} sections, {count} transitions, {len(plan['cutaways'])} cutaways.",flush=True)
     outputs={}
     if not args.plan_only:
+        plan=render_view(plan,report["graphics_notes"])
+        art.arrange_graphics(plan,speaker)
         duration=plan["frames"]
         groups=[c["words"] for c in plan["captions"]]
         tl.audio_edit(work/"edit.wav",audio,plan["spans"])
@@ -233,6 +314,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
                 print("Hardware encoder stopped. Retrying with software encoding.",flush=True)
         target=work/"short.mp4"
         stats.update(quality.verify(target,plan,args.preview))
+        if stats["tracking_stops"]:
+            stats["issues"].append("Region tracking stopped at a cut or lost detail. The last box was held. Add another tracking box.")
         if stats["detected_faces"]<.65*stats["face_checks"]:
             stats["issues"].append("Face unavailable at several checks. Review the crop.")
         if stats["unplaced_frames"]:
