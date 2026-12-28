@@ -88,6 +88,7 @@ class Stabilizer:
     """Estimate background translation, reject incoherent motion and smooth jitter."""
     def __init__(self):
         self.gray=None
+        self.angle=0.
         self.offset=np.zeros(2)
         self.last=-1
 
@@ -98,19 +99,35 @@ class Stabilizer:
         gray=cv2.cvtColor(thumb,cv2.COLOR_BGR2GRAY)
         if jump or self.gray is None or cv2.absdiff(gray,self.gray).mean()>30:
             self.offset[:]=0
+            self.angle=0.
+            self.last=t
         elif not np.array_equal(self.gray,gray):
             mask=np.full_like(gray,255)
             h,w=gray.shape
             mask[h//5:4*h//5,w//4:3*w//4]=0
             pts=cv2.goodFeaturesToTrack(self.gray,72,.015,5,mask=mask)
-            self.offset*=.78**max(.1,t-self.last)
+            decay=.78**max(.1,t-self.last)
+            self.offset*=decay
+            self.angle*=decay
             if pts is not None:
                 moved,ok,error=cv2.calcOpticalFlowPyrLK(self.gray,gray,pts,None,winSize=(15,15),maxLevel=2)
-                offsets=(moved-pts)[((ok>0)&(error<16)).ravel(),0]
+                good=((ok>0)&(error<16)).ravel()
+                offsets=(moved-pts)[good,0]
                 if len(offsets)>=8:
                     delta=np.median(offsets,axis=0)
                     if np.median(np.linalg.norm(offsets-delta,axis=1))<1.7 and np.linalg.norm(delta)<16:
                         self.offset=np.clip(self.offset-delta/[w,h],-.024,.024)
+                        # Estimate small roll from background flow around its centroid.
+                        p=pts[good,0]
+                        p=p-p.mean(axis=0)
+                        radius=(p*p).sum(axis=1)
+                        far=radius>min(w,h)**2*.05
+                        if far.sum()>=8:
+                            flow=offsets-offsets.mean(axis=0)
+                            angular=((p[:,0]*flow[:,1]-p[:,1]*flow[:,0])[far]/radius[far])
+                            roll=np.median(angular)
+                            if np.median(np.abs(angular-roll))<.005 and abs(roll)<.035:
+                                self.angle=float(np.clip(self.angle+np.degrees(roll),-.85,.85))
             self.last=t
         self.gray=gray
         return self.offset

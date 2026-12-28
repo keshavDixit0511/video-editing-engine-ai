@@ -164,7 +164,7 @@ class Studio:
         self.win=win
         for folder in ("raw videos","style reference","export","B-roll","Music","Sound effects","Brand assets"):
             (ROOT/folder).mkdir(exist_ok=True)
-        win.title("Reels Studio   /   Auto Mix")
+        win.title("Reels Studio 2.0 Beta   /   Auto Mix")
         win.configure(bg=BG)
         win.geometry(f"{min(1170,win.winfo_screenwidth()-50)}x{min(800,win.winfo_screenheight()-96)}")
         win.minsize(900,615)
@@ -342,8 +342,10 @@ class Studio:
         right=self.workspace
         header=panel(right,PANEL)
         header.pack(fill="x",padx=14,pady=(12,4))
-        self.label(header,"Edit review",13,TEXT,True).pack(side="left")
-        self.button(header,"New reel",self.new_reel).pack(side="left",padx=9)
+        self.label(header,"Review",11,TEXT,True).pack(side="left")
+        self.button(header,"New reel",self.new_reel).pack(side="left",padx=4)
+        import style_layout
+        self.button(header,"Template",lambda:style_layout.edit(self)).pack(side="left")
         self.why_button=self.button(header,"Why these?",self.why)
         self.why_button.configure(fg=MINT)
         self.why_button.pack(side="right")
@@ -727,7 +729,12 @@ class Studio:
             add(None,"Design",note)
         for t,why in data["review_source_seconds"]:
             add(t,"Check raw",why)
-        for why in data.get("checks",{}).get("issues",[]):
+        checks=data.get("checks",{})
+        if checks.get("full_decode"):
+            add(None,"Design",f"Decoded all frames · {checks['fps']:.3f} fps · audio duration difference {checks['duration_difference_ms']} ms")
+            if checks.get("integrated_lufs") is not None:
+                add(None,"Design",f"{checks['integrated_lufs']} LUFS · {checks.get('true_peak_dbtp')} dBTP · {checks.get('normalization','')}")
+        for why in checks.get("issues",[]):
             add(0,"Check edit",why)
         for t,end,why in data["removed_source_seconds"]:
             add(t,"Cut raw",f"Until {end:.2f}s   ·   {why}")
@@ -764,7 +771,7 @@ class Studio:
                 state=" (off)" if lane.get("off") else ""
                 add(clip["start"],f"{lane['kind']} {n}",f"{Path(clip['path']).name}  ·  {clip['length']:.3f}s{state}  ·  Edit in Tracks")
         for h in data["story"]["hook_options"]:
-            add(h["start"],"Hook raw",h["text"])
+            add(h["start"],"Hook raw",h["text"]+("   ·   "+h["reason"] if h.get("reason") else ""))
         for note in data["story"]["notes"]:
             add(0,"Suggestion",note)
         mix=data["style"]

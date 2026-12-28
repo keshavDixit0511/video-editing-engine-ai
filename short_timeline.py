@@ -94,7 +94,7 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
         elif b == n:
             remove(a+7, n, "closing silence")
         elif b-a >= 23:
-            if any(w["start"]*FPS >= a+3 and w["end"]*FPS <= b-3
+            if any(w["start"]*FPS < b-5 and w["end"]*FPS > a+5
                    and w.get("probability", 1) > .65 for w in words):
                 review.append([round(a/FPS, 2), "quiet speech or pause"])
             else:
@@ -116,7 +116,7 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
             # Only delete an exact immediate restart, separated by real silence.
             protected=any(reason and reason[0]=="lower-quality repeated take" and a<=second<b
                           for a,b,*reason in manual)
-            if (not keep_repeats and not protected and repeat >= 3 and len(set(keys[i:i+repeat])) >= 3
+            if (not keep_repeats and not protected and not phrase.endswith(("!","?")) and repeat >= 3 and len(set(keys[i:i+repeat])) >= 3
                     and second - boundary["end"] >= .22 and second-w["start"] < 9
                     and quiet[int(boundary["end"]*FPS):int(second*FPS)].sum() >= 5
                     and min(x.get("probability", 1) for x in words[i:i+2*repeat]) > .55):
@@ -142,7 +142,9 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
     elif track[-1] > limit:
         endings, breaks = [], []
         for j, w in enumerate(words):
-            end = min(n, math.ceil(w["end"]*FPS))
+            end = round(w["end"]*FPS)
+            if end>n or end<=0:
+                continue
             if 0 < track[end] <= limit:
                 endings.append(end)
                 if (w["word"].endswith((".", "!", "?", "।")) or
@@ -151,7 +153,20 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
         if not endings:
             raise SystemExit("No full words fit. Choose a later --start or a longer --seconds.")
         end = breaks[-1] if breaks and track[breaks[-1]] > limit*.62 else endings[-1]
+        # A breath can extend the ending, but never include the start of a new word.
         stop = min(n, end+min(3, limit-int(track[end])))
+        for word in words:
+            start=round(word["start"]*FPS)
+            if start>=end:
+                stop=min(stop,start)
+        while True:
+            overlap=[round(w["start"]*FPS) for w in words
+                     if round(w["start"]*FPS)<stop<round(w["end"]*FPS)]
+            if not overlap:
+                break
+            stop=max(0,min(overlap))
+            if track[stop]<8:
+                raise SystemExit("Increase the duration to avoid splitting overlapping words.")
         remove(stop, n, "duration limit")
     spans = np.flatnonzero(np.diff(np.r_[False, keep, False])).reshape(-1,2).tolist()
     for a,b in spans:
@@ -187,7 +202,8 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
 
 def phrases(words, count):
     groups, group = [], []
-    for w in words:
+    units={"%","kg","km","cm","mm","ms","fps","gb","mb","hours","minutes","seconds","percent","लाख","करोड़","प्रतिशत"}
+    for i,w in enumerate(words):
         text = "".join(x["word"] for x in group) + w["word"]
         if group and (len(text.strip()) > 21 or w["start"]-group[-1]["end"] > 11
                       or w.get('cue') != group[-1].get('cue')
@@ -195,7 +211,9 @@ def phrases(words, count):
             groups.append(group)
             group = []
         group.append(w)
-        if len(group) >= count or w["word"].endswith((".", "?", "!", "।")):
+        unit_pair=(i+1<len(words) and w["word"].strip()[-1:].isdigit()
+                   and words[i+1]["word"].casefold().strip(" ,.!?।") in units)
+        if (len(group) >= count and not unit_pair) or w["word"].endswith((".", "?", "!", "।")):
             groups.append(group)
             group = []
     if group:

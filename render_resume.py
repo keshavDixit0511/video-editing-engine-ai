@@ -15,7 +15,7 @@ FIELDS=(
     "gray box failures",
     "name_center group coords adjustments hidden unstable checked history",
     "count hidden_cards",
-    "gray offset last",
+    "gray offset last angle",
 )
 
 

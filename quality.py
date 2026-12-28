@@ -160,22 +160,16 @@ def timeline_checks(plan):
         if shifted(plan,a["end"])>shifted(plan,b["frame"])+.01:
             issues.append(f"Overlapping speech cues near {shifted(plan,b['frame'])/30:.2f}s.")
     import tracks
-    from safe_type import overlap
     videos=list(tracks.active(plan,"Video"))
     for lane in plan.get("tracks",[]):
         if lane.get("off"):
             continue
         for clip in lane["clips"]:
             if lane["kind"]=="Video":
-                points=[tracks.value(clip,0),*(k[1:] for k in clip.get("keys",[]))]
-                protected=plan.get("protected_boxes",[])+[(198,304,882,1040)]
-                for x,y,w,h,opacity in points:
-                    if w*h>=4200 or not opacity or is_split_panel(clip,videos):
-                        continue
-                    rect=(x*10.8,y*19.2,(x+w)*10.8,(y+h)*19.2)
-                    if any(overlap(rect,box) for box in protected):
-                        issues.append(f"Inset near {clip['start']:.2f}s may obscure the speaker. Check Tracks.")
-                        break
+                if not is_split_panel(clip,videos):
+                    hit=first_collision(plan,clip,end)
+                    if hit is not None:
+                        issues.append(f"Inset at {hit:.3f}s may obscure the speaker. Check Tracks.")
             if clip["start"]+clip["length"]>end+.001:
                 issues.append(f"{lane['kind']} clip at {clip['start']:.2f}s exceeds the end. Trim it in Tracks.")
     for a,_ in plan.get("frame_cuts",[]):
@@ -199,3 +193,27 @@ def is_split_panel(clip,videos):
         if min(level,opacity)==100 and abs(w*h+c*d-10000)<.001 and not overlap((x,y,x+w,y+h),(a,b,a+c,b+d)):
             return True
     return False
+
+
+def first_collision(plan,clip,end):
+    """Check the full path on the export clock, including moving protection boxes."""
+    import math
+    from tracks import value
+    from safe_type import overlap
+    from render_clock import original
+    from motion import key_value
+    rate=float(Fraction(plan.get("full_rate",plan.get("render_rate","30"))))
+    first=math.ceil(clip["start"]*rate-1e-7)
+    last=math.ceil(min(end,clip["start"]+clip["length"])*rate-1e-7)
+    fixed=[*plan.get("protected_boxes",[]),(198,304,882,1040)]
+    keys=plan.get("area_keys",[])
+    if not keys and not clip.get("keys"):
+        last=min(last,first+1)
+    for i in range(first,last):
+        t=i/rate
+        x,y,w,h,opacity=value(clip,max(0,t-clip["start"]))
+        if not opacity or (w>=99.99 and h>=99.99):
+            continue
+        rect=(x*10.8,y*19.2,(x+w)*10.8,(y+h)*19.2)
+        if any(overlap(rect,box) for box in fixed) or (keys and overlap(rect,key_value(keys,original(plan,t),[]))):
+            return t

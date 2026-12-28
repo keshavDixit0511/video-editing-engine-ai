@@ -101,6 +101,15 @@ class Camera:
         if kind=="whip" and distance < 6:
             dx = float(np.clip(dx+(1 if i<beat else -1)*power*W*.064,W-self.w*scale,0))
         camera = np.float32([[scale,0,dx],[0,scale,dy]])
+        if stabilizer and abs(stabilizer.angle)>.01:
+            # Compose in one resampling pass. Keep enough margin for all four corners.
+            theta=np.radians(abs(stabilizer.angle))
+            mx=(np.cos(theta)*W+np.sin(theta)*H-W)/2
+            my=(np.cos(theta)*H+np.sin(theta)*W-H)/2
+            camera[0,2]=np.clip(dx,W+mx-self.w*scale,-mx)
+            camera[1,2]=np.clip(dy,H+my-self.h*scale,-my)
+            rotation=cv2.getRotationMatrix2D((W/2,H/2),stabilizer.angle,1)
+            camera=np.float32(rotation@np.vstack((camera,[0,0,1])))
         canvas=getattr(self,"canvas",(W,H))
         if canvas[0]!=W:
             camera*=canvas[0]/W

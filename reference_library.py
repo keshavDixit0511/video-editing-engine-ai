@@ -46,6 +46,11 @@ def template(report):
                  onset_rate=sound.get("onset_rate",0))
     if timeline.get("music_beats"):
         profile["onset_rate"]=len(timeline["music_beats"])/profile["seconds"]
+    from style_layout import capture
+    out["layout"]=capture(timeline)
+    for k in ("grade_amount","strong_outline"):
+        if k in style:
+            out[k]=style[k]
     out["measurements"]=[profile]
     return out
 
@@ -69,7 +74,9 @@ def archive(video,report_path,folder):
             break
         if output.is_file() and meta.is_file() and digest(output)==fingerprint:
             try:
-                if json.loads(meta.read_text(encoding="utf8")).get("digest")==fingerprint:
+                saved=json.loads(meta.read_text(encoding="utf8"))
+                if (saved.get("digest")==fingerprint and
+                        saved.get("style",{}).get("layout",{}).get("version")==2):
                     return output
             except ValueError:
                 pass
@@ -228,6 +235,9 @@ def select(items,words,seconds,observations):
             for name in ("look","caption_motion"):
                 if name in s:
                     result[name]=s[name]
+        if role=="Motion" and items[i][2] and s.get("layout"):
+            result["layout"]=deepcopy(s["layout"])
+            assignments[role]["why"]+=" Studio 2 motion and replacement slots available."
         if role=="Color" and "grade_name" in s:
             result["grade_name"]=s["grade_name"]
         if role in ("Color","Sound"):

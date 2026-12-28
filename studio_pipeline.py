@@ -120,6 +120,11 @@ def render_view(plan,notes):
         kept=short_type.surviving_words(line["words"],plan)
         if len(kept)!=len(before):
             changed.add(line["frame"])
+            for w in before:
+                if (render_clock.shifted(plan,w["end"])-render_clock.shifted(plan,w["start"])<=1e-7
+                    and re.search(r"(?<!\w)(?:no|never|not|without|cannot|नहीं|मत|नही|nahi|nahin)(?!\w)|n['’]t\b|\d",w["word"],re.I)):
+                    t=render_clock.shifted(plan,w["start"])/30
+                    notes.append(f"Check meaning at {t:.3f}s. Frame cut removed “{w['word'].strip()}”.")
         if not kept:
             continue
         if any(render_clock.shifted(plan,w["end"])-render_clock.shifted(plan,w["start"])
@@ -237,6 +242,13 @@ def process(args,work,report,refs,cuts,fixes,meter):
         plan["music_offset"]=offset
         if not args.no_broll:
             plan["cutaways"]=director_fx.cutaways(args.broll,plan,work)
+        if style.get("layout"):
+            import style_layout
+            try:
+                slots=style_layout.adapt(plan,style["layout"],not args.no_titles,bool(args.style))
+            except (ValueError,KeyError,TypeError,IndexError) as err:
+                raise SystemExit("Invalid reference layout. Choose a different reference.") from err
+            story["notes"].append(f"Reused saved motion. {slots} slots available in Template for your own text or media.")
         if getattr(args,"polish",False):
             story["notes"].append(presets.polish(plan,style,observations))
         plan["grade"]=None if args.no_grade else director_fx.grade(observations,style)
@@ -264,6 +276,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
         plan["titles"]=[]
         report["recipe"].setdefault("controls",{})["model-free"]=True
     plan["pad_samples"]=len(audio)*tl.STEP-samples if plan["spans"] and plan["spans"][-1][1]==len(audio) else 0
+    if plan.get("grade") and report["recipe"].get("controls",{}).get("polish"):
+        plan["grade"]["light_keys"]=director_fx.shot_light(plan["spans"],observations,style.get("grade_amount",1))
     plan["channels"]=channels
     plan["allow_silence"]=silent and not music
     validate(plan,style,audio,args.broll)
@@ -276,6 +290,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
     speaker=report["recipe"].get("speaker","")
     art.arrange_graphics(plan,speaker)
     report["graphics_notes"]=[]
+    if plan.get("template_slots"):
+        report["graphics_notes"].append(f"{len(plan['template_slots'])} empty Template slots will be skipped on export.")
     if silent:
         report["graphics_notes"].append("No recorded sound. Using visual timing and any supplied subtitles.")
     if model_free:
@@ -307,7 +323,6 @@ def process(args,work,report,refs,cuts,fixes,meter):
         groups=[c["words"] for c in plan["captions"]]
         tl.audio_edit(work/"edit.wav",audio,plan["spans"])
         short_sound.mix(ROOT,work,plan,music,args.music_db,not args.no_clean,args.sfx)
-        render_clock.trim_audio(plan,work/"mix.wav")
         plan.pop("track_notes",None)
         tracks.audio(plan,work/"mix.wav")
         tiles=short_type.captions(work,groups,style,duration,plan["captions"],plan.get("lower_third"),plan)
@@ -342,6 +357,7 @@ def process(args,work,report,refs,cuts,fixes,meter):
         target=work/"short.mp4"
         stats.update(quality.verify(target,plan,args.preview))
         stats["issues"].extend(dict.fromkeys(plan.get("track_notes",[])))
+        stats["issues"].extend(plan.get("audio_notes",[]))
         if segments:
             segments.clear()
         if stats["hidden_cards"]:
@@ -363,6 +379,10 @@ def process(args,work,report,refs,cuts,fixes,meter):
         stats["cover_frame"]=max(0,min(report["output_seconds"]*30-2,
             render_clock.shifted(plan,quality.cover_frame(plan,observations))))
         outputs[".cover.jpg"]=quality.cover(work,stats["cover_frame"])
+        stats["issues"].extend(note for note in report["graphics_notes"] if note.startswith("Check meaning"))
+        stats["normalization"]=plan["normalization"]
+        stats["channels"]=plan["channels"]
+        stats["issues"]=list(dict.fromkeys(stats["issues"]))
         report["checks"]=stats
         sheet=work/"review.jpg"
         outputs.update({".mp4":target,".review.jpg":sheet})

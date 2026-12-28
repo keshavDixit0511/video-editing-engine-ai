@@ -45,10 +45,23 @@ def cutaways(folder,decision,work):
             if not literal and score<.254:
                 continue
             picks.append((score+.14*literal,frame,name,literal,index))
+    from collections import Counter
+    from reference_library import digest
+    sizes={p.name:p.stat().st_size for p in assets}
+    counts=Counter(sizes.values())
+    hashes={}
+    used=set()
     accepted=[]
     for value,t,name,literal,index in sorted(picks,reverse=True):
         if any(abs(t-x["frame"])<160 or x["asset"]==name for x in accepted):
             continue
+        # Hash only plausible duplicates that would actually make the cut.
+        if counts[sizes[name]]>1:
+            if name not in hashes:
+                hashes[name]=digest(folder/name)
+            if hashes[name] in used:
+                continue
+            used.add(hashes[name])
         # Return to the speaker at a phrase boundary whenever practical.
         boundaries=[line["frame"] for line in captions if 34<=line["frame"]-t<=74]
         end=min(min(boundaries,key=lambda f:abs(f-t-55),default=t+55),decision["frames"]-6)
@@ -71,6 +84,21 @@ def grade(samples,style):
     amount=float(np.clip(style.get("grade_amount",1),0,1.4))
     return dict(offset=np.round((tint+brightness+bias)*amount,2).tolist(),
                 contrast=round(1+(gain*contrast-1)*amount,3))
+
+
+def shot_light(spans,samples,amount):
+    """Use a constant, bounded exposure correction per kept shot to avoid pumping."""
+    levels=[[s["light"] for s in samples if a<=s["t"]*30<b] for a,b in spans]
+    valid=[v for row in levels for v in row if 25<v<225]
+    if len(spans)<2 or not valid:
+        return []
+    target=np.median(valid)
+    keys=[]
+    for (a,_),row in zip(spans,levels):
+        level=np.median(row) if len(row)>=3 else target
+        adjustment=round(float(np.clip((target-level)*.2,-7,7))*np.clip(amount,0,1)) if 25<level<225 else 0
+        keys.append([a,int(adjustment)])
+    return keys if any(delta for _,delta in keys) else []
 
 
 def interpolate(samples,frame):
@@ -139,7 +167,11 @@ class Effects:
         grade=decision.get("grade")
         if grade:
             indices=np.arange(256,dtype=np.float32)[:,None]
-            self.table=np.uint8(np.clip((indices-128)*grade["contrast"]+128+grade["offset"],0,255)).reshape(256,1,3)
+            base=(indices-128)*grade["contrast"]+128+grade["offset"]
+            self.light=grade.get("light_keys",[])
+            self.tables={delta:np.uint8(np.clip(base+delta,0,255)).reshape(256,1,3)
+                         for delta in {0,*(d for _,d in self.light)}}
+            self.table=self.tables[0]
         logo=ROOT/"Brand assets"/"logo.png"
         self.logo=cv2.imread(str(logo),cv2.IMREAD_UNCHANGED) if logo.exists() else None
         if self.logo is not None and self.logo.ndim==3:
@@ -220,6 +252,10 @@ class Effects:
             near=min(self.samples,key=lambda s:abs(s["t"]*30-source))
             self.hand_boxes=[(x*1080-90,y*1920-120,x*1080+90,y*1920+120) for x,y in near.get("hands",[])]
         if self.table is not None:
+            if self.light:
+                from bisect import bisect_right
+                k=bisect_right(self.light,source,key=lambda row:row[0])-1
+                self.table=self.tables[self.light[max(0,k)][1]]
             if self.grade_buffers is None:
                 # The encoder may still own the previous result. Alternate two
                 # output arrays and keep intermediate buffers private to grading.
@@ -283,7 +319,7 @@ class Effects:
                         else:
                             self.hidden_cards=getattr(self,"hidden_cards",0)+1
                     continue
-                if not 0<=age<29:
+                if not 0<=age<29 or i>=call.get("end",i+1):
                     continue
                 if "shape" in call:
                     from accents import draw

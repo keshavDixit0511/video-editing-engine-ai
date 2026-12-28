@@ -40,9 +40,14 @@ def snap(plan,seconds):
 
 
 def cue(plan,seconds,length,text):
-    a=clock.original(plan,snap(plan,seconds))
-    b=min(plan["frames"],clock.original(plan,seconds+length))
-    if b-a<1 or any(c["frame"]<b and c["end"]>a for c in plan["captions"]):
+    rate=Fraction(plan.get("full_rate","30"))
+    first=round(snap(plan,seconds)*rate)
+    if not length>0:
+        raise ValueError("Caption duration must be positive.")
+    count=max(1,round(length*rate))
+    a=clock.original(plan,float(first/rate))
+    b=min(plan["frames"],clock.original(plan,float((first+count)/rate)))
+    if b<=a or any(c["frame"]<b-1e-7 and c["end"]>a+1e-7 for c in plan["captions"]):
         raise ValueError("Choose an empty range on the caption track.")
     item=dict(frame=a,end=b,text=text,exact=True,y=.68,words=[dict(start=a,end=b,word=text)])
     plan["captions"].append(item)
@@ -115,7 +120,10 @@ class Timeline:
         text=simpledialog.askstring("New caption",f"Text at {self.position:.3f}s",parent=self.ui.win)
         if not text or not text.strip():
             return
-        length=simpledialog.askfloat("Duration","Seconds",initialvalue=1.5,minvalue=.1,maxvalue=30,parent=self.ui.win)
+        fps=float(Fraction(self.ui.data["timeline"].get("full_rate","30")))
+        frames=simpledialog.askinteger("Duration",f"Frames at {fps:g} FPS",initialvalue=round(1.5*fps),
+                                       minvalue=1,maxvalue=round(30*fps),parent=self.ui.win)
+        length=frames/fps if frames else 0
         if length:
             try:
                 cue(self.ui.data["timeline"],self.position,length,text.strip())

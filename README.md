@@ -6,6 +6,20 @@ Turn a talking-head recording into a vertical short with your own voice, timed c
 
 [One-click setup](#install-on-windows) · [Automatic updates](#automatic-updates) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Manual install](#manual-install) · [Command line](#other-engine-commands)
 
+## Reels Studio 2.0 Beta
+
+The Windows installer and the automatic update channel now deliver **2.0 Beta**. Existing installations with an **Updates** button can upgrade in place. After restarting, check that the window title says **2.0 Beta**.
+
+1. Load a recording and choose Auto Mix with at least two references. For editing without models, use the model-free option and put an optional UTF-8 subtitle file beside the recording with the same base name.
+2. Review **Hook raw** for possible openings. Estimated speech duration and ending punctuation help compare candidates. Read through the cut before accepting a suggested opening.
+3. Choose your target FPS before using **+ Text**. Duration is in export frames. Use precise preview to check single-frame inserts. A standard preview can skip them.
+4. After a finished export, **Template** opens a Studio 2 style from `style reference/Studio edits`. Zoom, transitions and layout timing scale to the new edit. Choose replacement media and enter new labels. Cancel leaves slots open. Click **Template** again to continue. Empty slots are skipped. A style file omits original dialogue and media paths. The adjacent archived MP4 still contains the finished video and its audio.
+5. Check the rendered review rows for audio levels, timing, possible inset collisions and changes in meaning. A warning does not restore a word you cut. Review the actual recording before publishing.
+
+Polish applies bounded exposure matching across kept shots. Stabilization compensates for small shifts and roll. Cleaned dialogue of at least three seconds gets a loudness measurement before normalization when measurable. Music stays continuous across frame cuts. These changes use existing local dependencies.
+
+For development checks, run `python -m unittest discover` and `python verify_exports.py` in the configured environment. The latter encodes 56 short synthetic cases into temporary storage. It includes full-size exports and precise previews. It does not evaluate performance on long recordings or judge translation, speech accuracy or visual quality.
+
 ## Install on Windows
 
 **Windows 10 or 11 on an Intel or AMD 64-bit PC.** Keep your internet connection active and allow at least 6 GB of free space for setup and caches, plus room for recordings and exports. An NVIDIA GPU is optional. The editor also supports CPU encoding.
@@ -26,7 +40,7 @@ Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste 
 
 ## Automatic updates
 
-**Studio 1.5.0** adds independent video and audio tracks, 620 configurable preset combinations, native 4K typography and graphics, optional stabilization and GPU benchmarking, automatic editing rules, export recovery and additional quality checks. Upgrading from 1.4.0 reuses your existing tools and models. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
+**Studio 2.0 Beta** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
 
 **Already using the first Windows installer?** If there is no **Updates** button next to Reels Studio, finish your export, close Studio and run the [new Windows setup](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe) **once**. It adds the updater to your existing installation and reuses its tools, models and projects. Keep using the same desktop shortcut. New installations include the updater.
 

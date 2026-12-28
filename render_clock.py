@@ -110,7 +110,7 @@ def original(plan,seconds):
 def trim_audio(plan,path):
     import wave
     import numpy as np
-    from short_timeline import STEP, RATE
+    from short_timeline import RATE
     cuts=all_cuts(plan)
     if not cuts:
         return
@@ -119,17 +119,25 @@ def trim_audio(plan,path):
         data=np.frombuffer(src.readframes(src.getnframes()),"<i2").reshape(-1,channels)
     with wave.open(str(path),"wb") as out:
         out.setparams((channels,2,RATE,0,"NONE",""))
-        first=0
-        for a,b in cuts+[[plan["frames"],plan["frames"]]]:
-            chunk=data[first:round(a*STEP)].copy()
-            n=min(120,len(chunk)//2)
-            if n:
-                ramp=np.linspace(0,1,n)[:,None]
-                chunk[:n]=chunk[:n]*ramp
-                chunk[-n:]=chunk[-n:]*ramp[::-1]
-            if len(chunk):
-                out.writeframesraw(chunk)
-            first=round(b*STEP)
+        for chunk in kept_samples(plan,data):
+            out.writeframesraw(chunk)
+
+
+def kept_samples(plan,data):
+    """Short fades at speech joins, before adding any continuous audio lanes."""
+    import numpy as np
+    from short_timeline import STEP
+    first=0
+    for a,b in all_cuts(plan)+[[plan["frames"],plan["frames"]]]:
+        chunk=data[first:round(a*STEP)].copy()
+        n=min(120,len(chunk)//2)
+        if n:
+            ramp=np.linspace(0,1,n)[:,None]
+            chunk[:n]=chunk[:n]*ramp
+            chunk[-n:]=chunk[-n:]*ramp[::-1]
+        if len(chunk):
+            yield chunk
+        first=round(b*STEP)
 
 
 def schedule(plan):

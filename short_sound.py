@@ -2,6 +2,8 @@
 from pathlib import Path
 import subprocess
 import wave
+import json
+import render_clock as clock
 
 import numpy as np
 
@@ -10,13 +12,14 @@ from short_timeline import RATE,STEP,FPS,read_audio,frame_power
 AUDIO={".wav",".flac",".m4a",".mp3",".ogg",".aac",".opus"}
 
 
-def sample(path,seconds,rate,loop=False):
+def sample(path,seconds,rate,loop=False,channels=1):
     args=["ffmpeg","-v","error","-nostdin"]
     if loop:
         args+=["-stream_loop","-1"]
     raw=subprocess.check_output(args+["-i",str(path),"-t",str(seconds),"-vn","-ar",str(rate),
-                                      "-ac","1","-f","f32le","pipe:1"])
-    return np.frombuffer(raw,np.float32)
+                                      "-ac",str(channels),"-f","f32le","pipe:1"])
+    data=np.frombuffer(raw,np.float32)
+    return data if channels==1 else data.reshape(-1,channels)
 
 
 def accents(audio):
@@ -77,17 +80,33 @@ def write(path,audio):
         f.writeframes(np.int16(np.clip(audio,-.98,.98)*32767))
 
 
-def mix(root,work,decision,music,level,clean,sfx):
+def dialogue(work,decision,clean):
     frames=decision["frames"]
     channels=decision.get("channels",1)
-    if decision.get("allow_silence") and not sfx:
-        write(work/"mix.wav",np.zeros((frames*STEP,channels),np.float32))
-        return
+    # The selected spans can be silent even if the original recording was not.
+    dry=read_audio(work/"edit.wav")
+    if not dry.any():
+        return np.zeros((frames*STEP,channels),np.float32)
+    del dry
     filters="highpass=f=70"
     if clean:
         filters+=",afftdn=nr=8:nf=-42:tn=1,agate=threshold=0.010:ratio=1.6:range=0.4:attack=6:release=160,equalizer=f=3050:t=q:w=1.3:g=1.5"
         filters+=",deesser=i=0.16:m=0.28,acompressor=threshold=0.17:ratio=1.6:attack=12:release=140"
-    filters+=f",loudnorm=I=-16:TP=-2:LRA=10,aresample=48000,asetpts=N/SR/TB,apad=whole_len={frames*STEP},atrim=end_sample={frames*STEP}"
+    norm="loudnorm=I=-16:TP=-2:LRA=10"
+    decision["normalization"]="single pass"
+    if clean and frames>=3*FPS:
+        probe=subprocess.run(["ffmpeg","-nostdin","-nostats","-i",str(work/"edit.wav"),
+            "-af",filters+","+norm+":print_format=json","-f","null","-"],capture_output=True,check=True)
+        log=probe.stderr.decode(errors="replace")
+        try:
+            measured=json.loads(log[log.rindex("{"):log.rindex("}")+1])
+            values=[float(measured[k]) for k in ("input_i","input_tp","input_lra","input_thresh","target_offset")]
+            if np.isfinite(values).all() and values[0]>=-60:
+                norm+=":measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:offset={}:linear=true".format(*values)
+                decision["normalization"]="two pass"
+        except (KeyError,ValueError,TypeError):
+            decision.setdefault("audio_notes",[]).append("First pass unavailable. Check dialogue level.")
+    filters+=f",{norm},aresample=48000,asetpts=N/SR/TB,apad=whole_len={frames*STEP},atrim=end_sample={frames*STEP}"
     subprocess.run(["ffmpeg","-v","error","-nostdin","-i",str(work/"edit.wav"),"-af",filters,
                     "-ac",str(channels),str(work/"voice.wav")],check=True)
     src=read_audio(work/"voice.wav").astype(np.float32)
@@ -95,12 +114,37 @@ def mix(root,work,decision,music,level,clean,sfx):
     if len(src)!=frames:
         raise SystemExit("Unexpected processed audio length.")
     voice=src.reshape(-1,channels)
+    if np.max(np.abs(voice.mean(axis=0)))>.05:
+        # Some short or near-silent inputs produce invalid loudnorm output.
+        voice=read_audio(work/"edit.wav").reshape(-1,channels).astype(np.float32)/32768
+        decision["normalization"]="dry fallback"
+        voice-=voice.mean(axis=0)
+        decision.setdefault("audio_notes",[]).append("Bypassed invalid voice normalization. Check the recording.")
+    return voice
+
+
+def mix(root,work,decision,music,level,clean,sfx):
+    decision.pop("audio_notes",None)
+    decision["normalization"]="silent"
+    voice=dialogue(work,decision,clean)
+    cuts=clock.all_cuts(decision)
+    if cuts:
+        voice=np.concatenate(list(clock.kept_samples(decision,voice)))
+    samples=len(voice)
+    frames=(samples+STEP-1)//STEP
+    if samples%STEP and music:
+        voice=np.pad(voice,((0,frames*STEP-samples),(0,0)))
+    channels=voice.shape[1]
+    if music and channels==1:
+        voice=np.repeat(voice,2,axis=1)
+        channels=2
+    decision["channels"]=channels
     if music:
         shift=decision.get("music_offset",0)*STEP
-        bed=sample(music,(len(voice)+shift)/RATE,RATE,True)[shift:shift+len(voice)]
+        bed=sample(music,(len(voice)+shift)/RATE,RATE,True,channels)[shift:shift+len(voice)]
         if len(bed)!=len(voice):
             raise SystemExit("Music decode failed to cover the edit.")
-        energy=np.sqrt(frame_power(src))
+        energy=np.sqrt(frame_power(voice.reshape(frames,STEP,channels)))
         gain=np.zeros(frames,np.float32)
         last=1.
         for i in range(frames):
@@ -110,9 +154,10 @@ def mix(root,work,decision,music,level,clean,sfx):
         norm=10**(level/20)/max(.002,float(np.sqrt(np.mean(bed**2))))
         # Ramp at sample rate so the ducking envelope cannot click at frame edges.
         ramp=np.linspace(0,1,STEP,endpoint=False,dtype=np.float32)
-        for i,chunk in enumerate(bed.reshape(frames,STEP)):
+        for i,chunk in enumerate(bed.reshape(frames,STEP,channels)):
             target=gain[i+1] if i+1<frames else 0
-            voice[i*STEP:(i+1)*STEP]+=(chunk*norm*(gain[i]+(target-gain[i])*ramp))[:,None]
+            voice[i*STEP:(i+1)*STEP]+=chunk*norm*(gain[i]+(target-gain[i])*ramp)[:,None]
+    voice=voice[:samples]
     if sfx:
         custom=next((p for p in sorted((root/"Sound effects").glob("*")) if p.suffix.lower() in AUDIO),None)
         if custom:
@@ -127,8 +172,14 @@ def mix(root,work,decision,music,level,clean,sfx):
             for ev in decision["events"]:
                 if ev.get("covered") or ev["kind"] in {"match","none"}:
                     continue
-                a=max(0,round(ev["frame"]*STEP)-len(sound)//2)
+                if any(x<=ev["frame"]<y for x,y in cuts):
+                    continue
+                a=max(0,round(clock.shifted(decision,ev["frame"])*STEP)-len(sound)//2)
                 b=min(a+len(sound),len(voice))
                 voice[a:b]+=sound[:b-a,None]
+    # Leave headroom for AAC. Remove measurable DC per channel before limiting.
+    dc=voice.mean(axis=0)
+    if np.max(np.abs(dc))>.001:
+        voice-=dc
     voice *= min(1,.89/max(.01,float(np.max(np.abs(voice)))))
     write(work/"mix.wav",voice)

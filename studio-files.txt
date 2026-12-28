@@ -35,6 +35,7 @@ short_type.py
 short_visuals.py
 studio.py
 studio_pipeline.py
+style_layout.py
 timeline_tools.py
 tracks.py
 track_editor.py
@@ -45,6 +46,8 @@ test_render_clock.py
 test_performance.py
 test_precision.py
 test_tracks.py
+test_studio2.py
+verify_exports.py
 test_short.py
 test_studio.py
 samples/cutaways/reel-film.png

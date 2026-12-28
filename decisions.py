@@ -53,6 +53,34 @@ def story(transcript, observations):
     return results
 
 
+def openings(sections,cuts,seconds,duration):
+    """Rank usable starts by the following window as well as its first sentence."""
+    candidates=[]
+    for i,s in enumerate(sections):
+        if any(a<s["end"] and b>s["start"] for a,b,*_ in cuts):
+            continue
+        stop=min(duration,s["start"]+seconds)
+        if s["end"]>stop:
+            continue
+        speech=0
+        last=s
+        for j in range(i,len(sections)):
+            part=sections[j]
+            if part["end"]>stop:
+                break
+            if any(a<part["end"] and b>part["start"] for a,b,*_ in cuts):
+                continue
+            speech+=part["end"]-part["start"]
+            last=part
+        complete=last["text"].endswith((".","!","?","।"))
+        score=s["score"]+min(1,speech/seconds)+.6*complete
+        if s["confidence"]<.55 or s["quality"]<.32:
+            score-=1
+        reason=f"{speech:.1f}s speech" + (" · sentence ending" if complete else " · check ending")
+        candidates.append(dict(s,score=round(score,3),reason=reason))
+    return sorted(candidates,key=lambda s:-s["score"])
+
+
 def editorial(audio, transcript, observations, seconds, manual, keep, best, tight):
     sections = story(transcript,observations)
     cuts = list(manual)
@@ -62,7 +90,7 @@ def editorial(audio, transcript, observations, seconds, manual, keep, best, tigh
         similarity = SequenceMatcher(None,a,b).ratio()
         if min(len(a.split()),len(b.split()))>=3 and similarity>=.65:
             flags.append([left["start"],"Similar takes. Check the meaning of both lines."])
-            if (not keep and a==b and right["start"]-left["end"]>.22
+            if (not keep and a==b and not a.endswith(("!","?")) and right["start"]-left["end"]>.22
                     and left["quality"]>right["quality"]+.2 and left["confidence"]>.8):
                 # Preserve the better first take. Don't also drop it in the restart detector.
                 cuts.append((right["start"],right["end"],"lower-quality repeated take"))
@@ -78,7 +106,7 @@ def editorial(audio, transcript, observations, seconds, manual, keep, best, tigh
             flags.append([s["start"],"Check focus, framing or gaze. Consider a cutaway."])
         if re.search(r"\b(i mean|let me (restart|repeat)|scratch that|sorry|sorry again|फिर से)\b",s["text"],re.I):
             flags.append([s["start"],"Possible self-correction. Check before removing."])
-    hooks = sorted(sections,key=lambda s:-s["score"])
+    hooks = openings(sections,cuts,seconds,len(audio)/FPS)
     if best and len(audio)/FPS > seconds and hooks:
         options = [s for s in hooks if s["start"]<=len(audio)/FPS-.72*seconds]
         if options:
