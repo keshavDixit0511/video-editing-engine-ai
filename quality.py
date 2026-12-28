@@ -1,4 +1,5 @@
 import json
+from fractions import Fraction
 import re
 import subprocess
 import threading
@@ -73,15 +74,26 @@ def dimensions(v):
 
 def verify(target,plan,preview):
     v,a=probe(target)
-    duration=plan["frames"]/30
+    from render_clock import shifted
+    duration=shifted(plan,plan["frames"])/30
     skew=abs(float(a["duration"])-duration)
-    if (int(v["nb_frames"])!=plan["frames"] or skew>.085 or v["codec_name"]!="h264"
+    rate=Fraction(plan.get("render_rate","30"))
+    if (int(v["nb_frames"])!=plan.get("render_frames",plan["frames"]) or skew>.085
+            or abs(float(Fraction(v["avg_frame_rate"])-rate))>.01 or v["codec_name"]!="h264"
             or a["codec_name"]!="aac" or v["pix_fmt"]!="yuv420p"
-            or (v["width"],v["height"])!=((540,960) if preview else (1080,1920))):
+            or (v["width"],v["height"])!=tuple(plan.get("render_size",[540,960] if preview else [1080,1920]))):
         raise SystemExit("Export failed frame, audio or format checks.")
-    test=subprocess.run(["ffmpeg","-nostdin","-hide_banner","-nostats","-xerror","-threads","3","-i",str(target),
-        "-vf","scale=180:320,blackdetect=d=0.10:pix_th=0.075,freezedetect=n=-54dB:d=1.5",
-        "-af","ebur128=peak=true:framelog=verbose,volumedetect","-f","null","-"],stderr=subprocess.PIPE,check=True)
+    # Map the same decoded video to QA and the review sheet. Check progress on
+    # the null output so a completed contact sheet cannot hide an early exit.
+    sheet=target.with_name("review.jpg")
+    test=subprocess.run(["ffmpeg","-nostdin","-progress","pipe:1","-hide_banner","-nostats","-xerror","-threads","3","-i",str(target),
+        "-map","0:v:0","-map","0:a:0","-vf","scale=180:320,blackdetect=d=0.10:pix_th=0.075,freezedetect=n=-54dB:d=1.5",
+        "-af","ebur128=peak=true:framelog=verbose,volumedetect","-f","null","-",
+        "-map","0:v:0","-vf",f"fps={6/round(duration,5)}:round=up,scale=225:400,tile=6x1:padding=4:color=0x101218",
+        "-frames:v","1","-q:v","2",str(sheet)],capture_output=True,check=True)
+    counts=re.findall(rb"(?m)^frame=\s*(\d+)",test.stdout)
+    if not counts or int(counts[-1])!=int(v["nb_frames"]) or not sheet.is_file():
+        raise SystemExit("Incomplete export check or missing review sheet.")
     log=test.stderr.decode(errors="replace")
     levels=re.findall(r"max_volume: ([-\d.]+) dB",log)
     if not levels or float(levels[-1])<-55:
@@ -103,7 +115,7 @@ def verify(target,plan,preview):
     for shot in plan["cutaways"]:
         if shot["end"]-shot["frame"]<15:
             issues.append(f"Very short insert near {shot['frame']/30:.2f}s. Check readability.")
-    return dict(video=[v["width"],v["height"]],duration_difference_ms=round(skew*1000,1),
+    return dict(video=[v["width"],v["height"]],fps=float(rate),duration_difference_ms=round(skew*1000,1),
                 integrated_lufs=float(loud[-1]) if loud else None,true_peak_dbtp=float(peaks[-1]) if peaks else None,
                 peak_dbfs=float(levels[-1]),issues=issues,full_decode=True)
 
@@ -128,12 +140,4 @@ def cover(work,frame):
                     "-frames:v","1","-q:v","2","-update","1",str(out)],check=True)
     if not out.is_file():
         raise SystemExit("Could not extract the cover frame.")
-    return out
-
-
-def contact(work,seconds):
-    out=work/"review.jpg"
-    subprocess.run(["ffmpeg","-nostdin","-v","error","-i",str(work/"short.mp4"),"-vf",
-        f"fps={6/seconds}:round=up,scale=225:400,tile=6x1:padding=4:color=0x101218","-frames:v","1",
-        "-q:v","2",str(out)],check=True)
     return out

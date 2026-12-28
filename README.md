@@ -1,6 +1,6 @@
 # Reels Studio
 
-Turn a talking-head recording into a vertical short with your own voice, timed captions, automatic cuts, graphics and optional B-roll. Export a 1080 × 1920 MP4 at 30 fps, a cover and a subtitle file. You can start with **one video** and a built-in look, or supply two or more reference videos for Auto Mix.
+Turn a talking-head recording into a vertical short with your own voice, timed captions, automatic cuts, graphics and optional B-roll. Export portrait MP4 at up to 120 fps, a cover and a subtitle file. You can start with **one video** and a built-in look, or supply two or more reference videos for Auto Mix.
 
 **[Download Reels Studio Setup for Windows x64](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe)** · [SHA-256 checksum](https://github.com/keshavDixit0511/video-editing-engine-ai/blob/main/installer/ReelsStudioSetup.exe.sha256)
 
@@ -25,6 +25,8 @@ Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste 
 [Installer source, build and verification notes](https://github.com/keshavDixit0511/video-editing-engine-ai/tree/main/installer#readme)
 
 ## Automatic updates
+
+**Studio 1.3.0** adds frame review and cuts up to 120 fps, face-aware caption placement, a **Skip models** option and faster rendering. If you have **Updates**, use the steps below to get these features without rerunning Setup. Upgrading from 1.2.1 reuses your installed dependencies and models.
 
 **Already using the first Windows installer?** If there is no **Updates** button next to Reels Studio, finish your export, close Studio and run the [new Windows setup](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe) **once**. It adds the updater to your existing installation and reuses its tools, models and projects. Keep using the same desktop shortcut. New installations include the updater.
 
@@ -108,11 +110,33 @@ From the start screen, select **Choose recording** or reopen a project from **Re
 2. **Choose a style.** For a first run with no references, keep **Styles** on **Auto Mix** and set **Look** to **editorial**, **impact** or **clean**. For Auto Mix, click **References**, copy at least two different videos into that folder, keep **Styles** on **Auto Mix** and choose **auto**.
 3. **Build plan** analyzes the clip. Use **Fine tune** to start with a 30-second maximum and **No music** to hear the original voice. Check the suggested cuts and uncertain words. For Auto Mix, click **Why these?** to see which clips contributed and why.
 4. **Preview** renders a draft. Click **Play video** to check the crop, timing and spelling. Click a colored timeline block to select its row, or filter **All tracks** to **Caption**. Double-click a caption or press Enter to revise it. Select a caption and choose **+ Insert** to try the included `samples\cutaways\reel-film.png` or your own media. Preview again after any changes.
-5. **Export 1080p** saves the final video. Click **Open exports** to find the MP4, SRT, cover, review sheet and edit plan. Use **Load edit** to reopen the `.edit.json` file. Keep the original footage and any inserts in place.
+5. **Export video** saves the final video. Click **Open exports** to find the MP4, SRT, cover, review sheet and edit plan. Use **Load edit** to reopen the `.edit.json` file. Keep the original footage and any inserts in place.
 
 ![Studio with a caption selected and the Insert and Save plan buttons highlighted](Auto%20Mix%20Screenshots/07-Insert.png)
 
 For the illustrated walkthrough, click **Guide** in Studio or open `Auto Mix Guide.html` locally. You can also [browse the screenshots on GitHub](https://github.com/keshavDixit0511/video-editing-engine-ai/tree/main/Auto%20Mix%20Screenshots).
+
+## Frame editing and safe captions
+
+These settings apply to **Studio** and `engine.cmd edit`. The separate Hyperframes narration command uses its own template and frame rate. The illustrated guide shows the earlier name of the export button.
+
+1. In **Fine tune**, choose **Content**, **Caption font**, **Text motion** and **Color** before building a plan. Auto uses local speech terms and reference measurements. Explicit content presets set pacing and graphics. Choose a different preset before building a fresh plan. You can change font, motion and color on an existing plan.
+2. Set **Export FPS** to **source** to follow the average source rate up to 120, or pick 24, 25, 30, 50, 60, 90 or 120. A variable-rate recording exports at a constant rate. With **Smooth FPS** off, slower footage repeats frames while graphics animate at export speed. The optional FFmpeg motion interpolation estimates new images locally. It can be slow and introduce distortions. **B-roll ramp** eases playback speed on video inserts.
+3. Choose a portrait width. 720 and 1080 are recommended. 1440 and 2160 scale up the 1080-wide composition. The 540-wide preview defaults to at most 30 fps. Enable **Preview at export FPS** for exact single-frame review. **Pause** waits at the next frame and **Resume** continues in the same process.
+4. Click **Preview**, then **Frames**. Use the arrow keys or slider. Click **Cut** to remove the displayed frame. For a range, choose **Mark start**, move to the final frame and click **Cut**. Both ends count. **Clear cuts** restores all such cuts. Changes affect video, mixed audio and SRT timing. Check wording when removing speech. Re-render before making another frame selection. Cuts stay at the same times when changing FPS, rounded to the nearest output boundary.
+5. For a product or an existing label, drag over the image in **Frames** and select **Protect**. The reserved rectangle stays fixed across the entire reel. Use **Clear areas** to reset it. Save the plan and preview again.
+6. Review **Check edit** before sharing. The renderer tracks detected faces and checks caption bounds on every output frame. It reserves a central area when detection fails. No tracker catches every face. A caption may move, shrink or be hidden if space runs out. A second layout pass can stabilize moving captions when a common safe location exists.
+
+Normal Auto Mix keeps the existing Faster Whisper, MediaPipe and CLIP tools on your PC. Frame scheduling, typography and style selection use local rules. No additional model, account or API key is required. The separate text-to-speech commands still require internet access.
+
+**Optional lighter edit** — Enable **Fine tune → Skip models** before building a plan, or add `--model-free` to `engine.cmd edit`. For captions, put a UTF-8 subtitle file like `take.srt` beside `take.mp4`. Use chronological, non-overlapping cues timed to the original recording. Word highlighting is approximate within a cue. Rebuild the plan after changing the SRT. Without subtitles, Studio uses pauses and reference pacing and exports without captions.
+
+This option uses a center crop, a fixed upper-middle exclusion zone for captions, and keyword matching against local B-roll filenames. Use **Frames → Protect** for an off-center subject. It skips automatic transcription, subject tracking, masked headlines, filler and retake removal, and visual matching. **Find opening** needs subtitles. Saved plans retain this setting. The installer still supplies the original tools for normal edits.
+
+```powershell
+.\engine.cmd edit "raw videos\take.mp4" --preset education --fps source --width 1080 --name lesson
+.\engine.cmd edit --plan "export\lesson.edit.json" --preview --precise-preview --fps 120 --name check
+```
 
 ## Troubleshooting
 
@@ -135,7 +159,7 @@ For the illustrated walkthrough, click **Guide** in Studio or open `Auto Mix Gui
 - Enter `Keshav | Video editor` in **Name | Role** to add a speaker introduction. If there's no clear reading window near the opening, Studio skips it and adds a note.
 - Click **Build plan**. Double-click **Headline** to change the large word behind the speaker. Select a **Caption** and click **+ Insert** to put an image or clip at that exact line. **Frame** preserves all edges, **fill** center-crops to portrait and **auto** chooses by aspect ratio. Set 0.5 to 15 seconds. Overlapping inserts are replaced. Double-click a **B-roll** row to remove it or change its framing.
 - A standard plan copies external picks into **B-roll** without overwriting files. A custom `--broll` folder uses files already inside it. An optional generated practice photo is in `samples/cutaways`. It stays outside the automatic asset library.
-- **Save plan** keeps a separate editable timeline. **Preview** or **Export 1080p** can apply a new Look or speaker label without changing your manual inserts, caption corrections or cuts. **Cover** opens a JPEG selected from the finished video. A saved plan needs the original media files to stay in place.
+- **Save plan** keeps a separate editable timeline. **Preview** or **Export video** can apply a new Look or speaker label without changing your manual inserts, caption corrections or cuts. **Cover** opens a JPEG selected from the finished video. A saved plan needs the original media files to stay in place.
 
 Read the [engineering review](ENGINE_REVIEW.md) for test results and known limitations.
 
@@ -145,13 +169,13 @@ Read the [engineering review](ENGINE_REVIEW.md) for test results and known limit
 
 To restrict the pool, click **Styles** and Ctrl-select at least two files. Choosing just one adds it to the library candidates for that run. The raw take and byte-identical copies are excluded. Previously analyzed clips are cached locally. Your first run with many references may take longer.
 
-**Export 1080p** keeps a separate MP4 and compact .style.json file in **style reference / Studio edits** after the export checks pass. The next automatic mix considers these alongside your original references. It can use up to one previous edit when at least two original references are available. Plans and previews do not enter the library. Keep each pair together. This uses additional disk space, roughly the size of one extra MP4 per export.
+**Export video** keeps a separate MP4 and compact .style.json file in **style reference / Studio edits** after the export checks pass. The next automatic mix considers these alongside your original references. It can use up to one previous edit when at least two original references are available. Plans and previews do not enter the library. Keep each pair together. This uses additional disk space, roughly the size of one extra MP4 per export.
 
 The style template contains settings for new footage. Your words, cut list and original recording stay out of the template. To reuse the settings directly, use `--style "style reference\Studio edits\render.style.json"` with the actual saved filename. **Load edit** instead opens a specific finished project with its original footage. **Save favorite** remains optional.
 
 1. **Build plan** shows the proposed edits. “Raw” timestamps are in the original take. Captions and transitions use the edited video clock. Check the candidate openings and any uncertain words. For a long recording, turn on **Find opening** before building.
 2. Double-click a caption to correct it or a transition to change its effect. Enter unwanted source ranges like `3-4.5, 13-15` in Remove and click **Build plan** again. Rebuilding replaces unsaved hand edits, so make the cuts first.
-3. **Preview** renders a 540 × 960 draft and six sample frames. **Play video** opens the draft in your normal player. Check names, Hinglish, lip sync, title edges and the insert choices. **Export 1080p** renders the same timeline at full size. Use **Load edit** to reopen an exported .edit.json plan.
+3. **Preview** renders a 540 × 960 draft and six sample frames. **Play video** opens the draft in your normal player. Check names, Hinglish, lip sync, title edges and the insert choices. **Export video** renders the same timeline at full size. Use **Load edit** to reopen an exported .edit.json plan.
 4. **Save favorite** stores preferred timing, font, color and motion settings on this PC. Choose **learned** in Pace on a future edit to combine the last 12 favorites with extra weight on recent ones. Other pace options follow the current references.
 
 | Studio folder | What goes there |
@@ -179,6 +203,10 @@ Voice processing uses gentle noise reduction, filtering, a gate for quiet room t
 
 ### Performance and review
 
+Studio automatically overlaps video input and output with frame processing. It checks the full export while making the review sheet. See the [laptop benchmark and limits](ENGINE_REVIEW.md#laptop-performance-checks). Fast Anything is only a development tool.
+
+Repeated subtitle and narration jobs reuse local word timings from `.cache/analysis`. This cache can contain transcript text. Close Studio before clearing that folder if you want to remove the cached text or force fresh analysis. Your exported videos and saved plans are separate.
+
 The speech, face and CLIP passes run one at a time. The editor caches analysis by file path, size, modification time and settings. It tries the laptop's NVIDIA encoder and uses CPU encoding if the probe fails or the hardware encoder stops during rendering. Use `--cpu` to force it. The model checks and final decode run locally. Timing checks compare track lengths and frame count. Integrated loudness, true peak, black frames, long stills, audio peaks, tracking failures and suppressed titles are recorded for review. A passing check does not prove lip sync or sentence accuracy.
 
 ```powershell
@@ -204,7 +232,7 @@ Record one person, preferably in vertical orientation. Leave some space above yo
 
 The editor samples up to 45 seconds per reference for pace, motion, likely text height and placement, and accent color. It estimates the style, with defaults for missing cues. It uses your own pictures and audio, tracks one face, places occasional animated words behind the speaker where space permits, highlights spoken words, levels voice volume and adds push or whip transitions. It does not import music, branding, graphics, or footage from references. There is no automatic publishing.
 
-Auto Mix, narration captions and standalone transcription share Faster Whisper small with 8-bit CPU inference. Recordings are transcribed offline. Run `.\engine.cmd doctor` to verify your local models. If the speech model is missing, run `.\engine.cmd doctor --download-speech` while online. Full exports are 1080 × 1920, 30 fps, H.264/AAC. By default it starts at the beginning and aims for a sentence break within 60 edited seconds. Without Find opening it analyzes up to twice the requested duration plus 15 seconds, starting at the selected offset.
+Auto Mix, narration captions and standalone transcription share Faster Whisper small with 8-bit CPU inference. Recordings are transcribed offline. Run `.\engine.cmd doctor` to verify your local models. If the speech model is missing, run `.\engine.cmd doctor --download-speech` while online. Exports default to 1080 × 1920, 30 fps, H.264/AAC. By default it starts at the beginning and aims for a sentence break within 60 edited seconds. Without Find opening it analyzes up to twice the requested duration plus 15 seconds, starting at the selected offset.
 
 ### Fine-tune an edit from PowerShell
 

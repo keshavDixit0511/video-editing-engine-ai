@@ -1,11 +1,17 @@
 """Local, streaming portrait crop, transition and foreground compositing."""
 import subprocess
+import os
+import time
 from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
 
 from short_timeline import FPS
+from fractions import Fraction
+from render_clock import schedule
+from safe_type import Captions, FaceTrack
 from vision_setup import CACHE, check
 
 W,H = 1080,1920
@@ -51,6 +57,8 @@ class Camera:
         self.seen = self.probes = self.mask_frames = self.misses = 0
 
     def follow(self, frame, jump):
+        if self.face is None:
+            return
         self.probes += 1
         thumb = cv2.resize(frame,(int(self.w*480/max(self.w,self.h)),int(self.h*480/max(self.w,self.h))))
         faces = self.face.detect(picture(self.mp,thumb)).detections
@@ -66,9 +74,12 @@ class Camera:
     def crop(self, frame, i, event, jump, zoom=0):
         beat=event["frame"] if event else -99
         kind=event["kind"] if event else "none"
-        if i%5 == 0 or jump:
+        step=1 if jump else max(.01,i-getattr(self,"previous",i-1))
+        self.previous=i
+        if i-getattr(self,"last_probe",-10)>=4 or jump:
             self.follow(frame,jump)
-        self.current += (self.focus-self.current)*.13
+            self.last_probe=i
+        self.current += (self.focus-self.current)*(1-.87**step)
         x,y,size = self.current
         distance = abs(i-beat)
         power = max(0,1-distance/6)**2 if kind in ("rack","whip") else 0
@@ -91,10 +102,16 @@ class Camera:
     def layer(self, frame, title, age, head, length=40, jump=False):
         # Smooth a low-resolution confidence map, then apply it only under the title.
         thumb = cv2.resize(frame,(288,512),interpolation=cv2.INTER_AREA)
-        result = self.person.segment(picture(self.mp,thumb))
-        alpha = result.confidence_masks[0].numpy_view().reshape(512,288).copy()
-        if self.mask is not None and age > 0 and not jump:
-            alpha = cv2.addWeighted(alpha,.78,self.mask,.22,0)
+        # At high output rates repeated source frames can share a foreground mask.
+        if (not jump and age>0 and self.mask is not None and hasattr(self,"mask_input")
+                and cv2.norm(thumb,self.mask_input,cv2.NORM_INF)==0):
+            alpha=self.mask
+        else:
+            self.mask_input=thumb
+            result=self.person.segment(picture(self.mp,thumb))
+            alpha=result.confidence_masks[0].numpy_view().reshape(512,288).copy()
+            if self.mask is not None and age>0 and not jump:
+                alpha=cv2.addWeighted(alpha,.78,self.mask,.22,0)
         self.mask = alpha
         if not .025 < alpha.mean() < .95:
             self.misses += 1
@@ -117,8 +134,16 @@ class Camera:
             elif abs(self.hairline-edge)>18:
                 self.hairline+=float(np.clip((edge-self.hairline)*.15,-4,4))
         top = int(np.clip(self.hairline-height*.82,122,485)+48*(1-entry))
-        shape = cv2.resize(title,(width,height),interpolation=cv2.INTER_LINEAR)
-        matte = cv2.resize(alpha,(W,H))[top:top+height,left:left+width]
+        if (getattr(self,"title_source",None) is not title or
+                self.title_shape.shape!=(height,width)):
+            self.title_source=title
+            self.title_shape=cv2.resize(title,(width,height),interpolation=cv2.INTER_LINEAR)
+            self.shadow=cv2.GaussianBlur(self.title_shape,(19,19),6).astype("float32")/255
+        shape=self.title_shape
+        if getattr(self,"matte_input",None) is not alpha:
+            self.matte_input=alpha
+            self.matte=cv2.resize(alpha,(W,H),dst=getattr(self,"matte",None))
+        matte = self.matte[top:top+height,left:left+width]
         bg = 1-np.clip((matte-.15)/.68,0,1)
         # When there is no headroom, omit an unreadable title. The full
         # foreground subtitle remains visible regardless of framing.
@@ -131,18 +156,58 @@ class Camera:
             self.misses += 1
             self.mask_frames -= 1
             return
+        self.title_box=(left,top,left+width,top+height)
         region = frame[top:top+height,left:left+width]
-        shadow = cv2.GaussianBlur(shape,(19,19),6).astype("float32")/255
-        color = np.array(self.profile["accent"][::-1],dtype="float32")
-        a = (bg*opacity*shape/255)[:,:,None]
-        darkness = (shadow*bg*opacity*.65)[:,:,None]
-        region[:] = (region*(1-darkness))*(1-a)+color*a
+        shadow = self.shadow
+        # OpenCV processes packed pixels in one pass. Keep the original float32
+        # operation order and NumPy's final truncation to uint8.
+        a=bg*opacity*shape/255
+        darkness=shadow*bg*opacity*.65
+        shade=1-darkness
+        keep=1-a
+        blended=cv2.multiply(region,cv2.merge([shade]*3),dtype=cv2.CV_32F)
+        cv2.multiply(blended,cv2.merge([keep]*3),dst=blended)
+        ink=cv2.multiply(cv2.merge([a]*3),tuple(map(float,self.profile["accent"][::-1])))
+        region[:]=cv2.add(blended,ink)
 
 
-def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview):
-    import mediapipe as mp
-    cv2.setNumThreads(3)
-    v = mp.tasks.vision
+def decode_indices(rows,repeats):
+    """Omit long discarded sections from the pipe, retaining the FFmpeg FPS clock."""
+    indices=[row[0]//repeats for row in rows]
+    gaps=[(a+1,b-1) for a,b in zip([-1]+indices,indices) if b-a>4]
+    # Keep the filter short even on heavily sliced edits.
+    if not gaps or len(gaps)>96:
+        return indices,""
+    expr="+".join(f"between(n,{a},{b})" for a,b in gaps)
+    skip=next_gap=0
+    for i,n in enumerate(indices):
+        if next_gap<len(gaps) and n>gaps[next_gap][1]:
+            a,b=gaps[next_gap]
+            skip+=b-a+1
+            next_gap+=1
+        indices[i]=n-skip
+    return indices,f",select='not({expr})'"
+
+
+def prefetched(pipe,indices,w,h,pool):
+    """Read ahead by one frame. Reuse two buffers independent of reel length."""
+    current=np.empty((h,w,3),np.uint8)
+    spare=np.empty_like(current)
+    decoded=-1
+    pending=pool.submit(pipe.readinto,spare)
+    for index in indices:
+        while decoded<index:
+            if pending.result()!=spare.nbytes:
+                raise SystemExit("Video ends before the selected audio. Shorten the duration.")
+            decoded+=1
+            current,spare=spare,current
+            if decoded<indices[-1]:
+                pending=pool.submit(pipe.readinto,spare)
+        yield current
+
+
+def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview,tiles):
+    cv2.setNumThreads(min(6,max(1,(os.cpu_count() or 6)//2)))
     w,h = dims
     spans, total = decision["spans"], decision["frames"]
     events=[e for e in decision["events"] if not e.get("covered")]
@@ -153,59 +218,109 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
         w,h=round(w*scale/2)*2,round(h*scale/2)*2
     # Work in presentation order, so variable-rate inputs and held frames keep lip sync.
     first=spans[0][0]
+    rate=Fraction(decision["render_rate"])
+    schedule_rows=list(schedule(decision))
+    # Avoid sending a repeated camera image through the decoder pipe 2-5 times.
+    src=decision["source_fps"]
+    repeats=int(rate/src) if src>=1 and (rate/src).is_integer() else 1
+    interpolate=decision.get("interpolate") and 0<src<float(rate)-.15
+    if interpolate:
+        repeats=1
+    decode_rate=rate/repeats
+    indices,select=decode_indices(schedule_rows,repeats)
+    needed=indices[-1]+1
+    conversion=f"fps={decode_rate}:start_time=0,scale={w}:{h},setsar=1,tpad=stop_mode=clone:stop_duration=0.5"
+    if interpolate:
+        conversion=(f"scale={w}:{h},setsar=1,tpad=stop_mode=clone:stop_duration=0.5,"
+                    f"minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1")
     decode = ["ffmpeg","-v","error","-nostdin","-threads","3","-ss",str(start+first/FPS),"-i",str(source),
-              "-an","-vf",f"fps=30:start_time=0,scale={w}:{h},setsar=1,tpad=stop_mode=clone:stop_duration=0.5",
-              "-frames:v",str(spans[-1][1]-first),"-f","rawvideo","-pix_fmt","bgr24","pipe:1"]
+              "-an","-vf",conversion+select,"-fps_mode","passthrough",
+              "-frames:v",str(needed),"-f","rawvideo","-pix_fmt","bgr24","pipe:1"]
     size="540x960" if preview else "1080x1920"
+    filters=[]
+    if decision["render_size"][0]>1080:
+        filters.append("scale=%d:%d:flags=lanczos"%tuple(decision["render_size"]))
+    elif decision["render_size"][0]==720:
+        filters.append("scale=720:1280:flags=area")
+    filters.append("format=yuv420p")
     codec=(["-c:v","h264_nvenc","-preset","p4","-rc","vbr","-cq","21","-b:v","0"]
            if encoder=="nvenc" else ["-c:v","libx264","-crf","18","-preset","veryfast","-threads","4"])
-    encode = ["ffmpeg","-y","-v","error","-nostdin","-filter_threads","3","-f","rawvideo","-s",size,"-r","30",
-              "-pix_fmt","bgr24","-i","pipe:0","-i","mix.wav","-vf","ass=words.ass,format=yuv420p",
+    encode = ["ffmpeg","-y","-v","error","-nostdin","-filter_threads","3","-f","rawvideo","-s",size,"-r",str(rate),
+              "-pix_fmt","bgr24","-i","pipe:0","-i","mix.wav","-vf",",".join(filters),
               *codec,
               "-c:a","aac","-b:a","160k","-movflags","+faststart","short.mp4"]
     with ExitStack() as ctx:
         ctx.callback(fx.close)
-        check("face.tflite")
-        face = ctx.enter_context(v.FaceDetector.create_from_model_path(str(CACHE/"face.tflite")))
-        person = None
-        if titles:
-            check("person.tflite")
-            person = ctx.enter_context(v.ImageSegmenter.create_from_model_path(str(CACHE/"person.tflite")))
+        mp=face=person=None
+        if not decision.get("model_free"):
+            import mediapipe as mp
+            v = mp.tasks.vision
+            check("face.tflite")
+            face = ctx.enter_context(v.FaceDetector.create_from_model_path(str(CACHE/"face.tflite")))
+            if titles:
+                check("person.tflite")
+                person = ctx.enter_context(v.ImageSegmenter.create_from_model_path(str(CACHE/"person.tflite")))
         camera = Camera(mp,face,person,(h,w),style)
+        def detect(small):
+            boxes=[]
+            for item in face.detect(picture(mp,small)).detections:
+                b=item.bounding_box
+                boxes.append((b.origin_x,b.origin_y,b.origin_x+b.width,b.origin_y+b.height))
+            return boxes
+        tracking=FaceTrack(detect)
+        text=Captions(ctx,work,tiles,decision,style)
         dec = ctx.enter_context(subprocess.Popen(decode,stdout=subprocess.PIPE))
         enc = ctx.enter_context(subprocess.Popen(encode,stdin=subprocess.PIPE,cwd=work))
-        i = si = 0
+        pause=os.environ.get("REELS_PAUSE")
+        pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix="frame-io")
+        source_frames=prefetched(dec.stdout,indices,w,h,pool)
+        writing=None
+        last_shot=None
         try:
-            for n in range(first,spans[-1][1]):
-                buf = dec.stdout.read(w*h*3)
-                if len(buf) != w*h*3:
-                    raise SystemExit("Video ends before the selected audio. Check the source or shorten --seconds.")
-                if n >= spans[si][1]:
-                    si += 1
-                if n < spans[si][0]:
-                    continue
-                frame = np.frombuffer(buf,np.uint8).reshape(h,w,3)
-                event=min(events,key=lambda e:abs(e["frame"]-i),default=None)
-                jump=n==spans[si][0]
-                frame,head = camera.crop(frame,i,event,jump,zoom[i])
-                for t,mask,end in titles:
-                    if t<=i<end:
-                        camera.layer(frame,mask,i-t,head,end-t,jump)
+            for i,(_,t,source_tick,jump) in enumerate(schedule_rows):
+                if pause and os.path.isfile(pause):
+                    print("Render paused. Click Resume to continue.",flush=True)
+                    while os.path.isfile(pause):
+                        time.sleep(.25)
+                frame=next(source_frames)
+                event=min(events,key=lambda e:abs(e["frame"]-t),default=None)
+                n=int(t)
+                z=zoom[n]+(zoom[min(n+1,total-1)]-zoom[n])*(t-n)
+                frame,head=camera.crop(frame,t,event,jump,z)
+                camera.title_box=None
+                for at,mask,end in titles:
+                    if at<=t<end:
+                        camera.layer(frame,mask,t-at,head,end-at,jump)
                         break
-                frame=fx.apply(frame,i,n,event)
+                shot=next((s for s in decision["cutaways"] if s["frame"]<=t<s["end"]),None)
+                frame=fx.apply(frame,t,source_tick,event)
+                faces=tracking.update(frame,t,jump or shot is not last_shot) if face else [(198,304,882,1040)]
+                last_shot=shot
+                occupied=[camera.title_box] if camera.title_box else []
+                occupied.extend(decision.get("protected_boxes",[]))
+                fx.graphics(frame,t,source_tick,faces+occupied,shot)
+                occupied.extend(fx.occupied)
+                text.paint(frame,t,faces,fx.hand_boxes,occupied,i)
                 if preview:
                     frame=cv2.resize(frame,(540,960),interpolation=cv2.INTER_AREA)
-                enc.stdin.write(np.ascontiguousarray(frame))
+                if writing is not None:
+                    writing.result()
+                writing=pool.submit(enc.stdin.write,np.ascontiguousarray(frame))
                 if i%90==0:
-                    print(f"Rendering {i}/{total} frames",flush=True)
-                i += 1
+                    print(f"Rendering {i}/{len(schedule_rows)} frames",flush=True)
+            if writing is not None:
+                writing.result()
         finally:
+            # Complete pending IO before closing either pipe, including error paths.
+            pool.shutdown(wait=True)
             enc.stdin.close()
             dec.stdout.close()
         if enc.wait():
             raise EncodingError("FFmpeg encoder exited early.")
-        if dec.wait() or i!=total:
+        if dec.wait() or text.checked!=decision["render_frames"]:
             raise SystemExit("Video assembly failed. No new files exported.")
-    return dict(frames=i,encoder=encoder,cutaway_frames=fx.count,detected_faces=camera.seen, face_checks=camera.probes,
+    return dict(frames=text.checked,unstable_captions=sorted(text.unstable),corrections=text.corrections(),layout_checks=text.checked,caption_positions=text.adjustments,
+                unplaced_frames=text.hidden,tracking_fallback_frames=tracking.missing,tracking_detections=tracking.detections,
+                encoder=encoder,cutaway_frames=fx.count,detected_faces=camera.seen, face_checks=camera.probes,
                 masked_frames=camera.mask_frames, mask_misses=camera.misses,
                 beats=[round(t/FPS,2) for t in beats])

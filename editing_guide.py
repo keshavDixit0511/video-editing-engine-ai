@@ -31,8 +31,11 @@ STEPS = [
     ("Watch the draft", "2   Preview   /   Play video",
      "Click Preview, wait until the draft is saved, then click Play video. Listen for chopped words and check that captions and large titles are easy to read.",
      "Check the Cover too. You can change Look and preview again without rebuilding the plan."),
-    ("Save the finished short", "3   Export 1080p   /   Open exports",
-     "Click Export 1080p. When it finishes, click Open exports at the top right. Play the newest render MP4 to check the final video.",
+    ("Set export timing", "Fine tune   /   Export FPS",
+     "Choose source or an FPS up to 120. A normal preview is limited to 30 FPS. Enable Preview at export FPS to review individual frames at the selected rate.",
+     "After rendering, click Frames. Use the arrow keys. Cut removes one frame, or use Mark start and Cut for a range. Drag over a product and choose Protect to reserve space. Preview again to apply changes."),
+    ("Save the finished short", "3   Export video   /   Open exports",
+     "Click Export video. When it finishes, click Open exports at the top right. Play the newest render MP4 to check the final video.",
      "Studio automatically adds a copy and its style settings to style reference / Studio edits. The next plan can use them. Nothing is posted online."),
 ]
 PRACTICE = ("Try the sample first", "Load edit   /   Play video",

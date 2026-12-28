@@ -82,6 +82,7 @@ def mix(root,work,decision,music,level,clean,sfx):
     filters="highpass=f=70"
     if clean:
         filters+=",afftdn=nr=8:nf=-42:tn=1,agate=threshold=0.010:ratio=1.6:range=0.4:attack=6:release=160,equalizer=f=3050:t=q:w=1.3:g=1.5"
+        filters+=",deesser=i=0.16:m=0.28,acompressor=threshold=0.17:ratio=1.6:attack=12:release=140"
     filters+=f",loudnorm=I=-16:TP=-2:LRA=10,aresample=48000,asetpts=N/SR/TB,apad=whole_len={frames*STEP},atrim=end_sample={frames*STEP}"
     subprocess.run(["ffmpeg","-v","error","-nostdin","-i",str(work/"edit.wav"),"-af",filters,
                     str(work/"voice.wav")],check=True)

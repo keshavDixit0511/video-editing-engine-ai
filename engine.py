@@ -9,7 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from local_analysis import speech_model, transcribe
+from local_analysis import signature, speech_model, transcribe
 from short_timeline import speech_words
 from short_type import srt_cue
 
@@ -55,7 +55,8 @@ def speech(args, script, dest):
 
 
 def subtitles(media, language, work):
-    groups = cues(transcribe(media, language=language), "", math.inf)
+    identity = {"file": signature(media)} if Path(media).is_file() else None
+    groups = cues(transcribe(media, work, language, identity=identity), "", math.inf)
     lines = [srt_cue(i, start, end, text) for i, (start, end, text) in enumerate(groups, 1)]
     path = work / "transcript.srt"
     path.write_text("".join(lines), encoding="utf-8")
@@ -124,7 +125,10 @@ def render(args, script, work):
         source = mp3
         speech(args, script, source)
     language = args.language or (args.voice.split("-")[0] if script else None)
-    result = transcribe(source, work, language, script[:240])
+    # Temporary filenames vary. Reuse word timings only for identical narration,
+    # language and prompt, including changes caused by normalization.
+    from reference_library import digest
+    result = transcribe(source, work, language, script[:240], identity={"narration":digest(source)})
     duration = float(read("ffprobe", "-v", "error", "-show_entries", "format=duration",
                           "-of", "csv=p=0", source))
     duration = math.ceil(duration*30)/30

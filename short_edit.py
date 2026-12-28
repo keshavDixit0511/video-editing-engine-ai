@@ -14,6 +14,13 @@ def arguments(commands):
     p.add_argument("take",type=Path,nargs="?",help="default: newest video in raw videos")
     p.add_argument("--ref",type=Path,action="append",help="supply multiple candidate clips or leave blank for automatic library selection")
     p.add_argument("--name",help="output filename stem")
+    from render_clock import RATES, SIZES
+    import creative
+    for name,values in (("preset",creative.PROFILES),("motion",creative.MOTIONS),
+                        ("grade",creative.GRADES),("font",creative.FONTS)):
+        p.add_argument("--"+name,choices=["auto",*values],default="auto")
+    p.add_argument("--fps",choices=["source", *map(str,RATES)],help="export frame rate (default 30)")
+    p.add_argument("--width",type=int,choices=SIZES,help="portrait export width, default 1080")
     p.add_argument("--start",type=float,default=0,help="source offset in seconds")
     p.add_argument("--seconds",type=float,default=60,help="maximum edited duration, 1 to 180")
     p.add_argument("--language",help="Whisper language, e.g. en or hi")
@@ -23,12 +30,16 @@ def arguments(commands):
     p.add_argument("--no-titles",action="store_true",help="disable behind-person text")
     p.add_argument("--plan-only",action="store_true",help="export decisions without rendering")
     p.add_argument("--plan",type=Path,help="render from a saved plan with editable cues")
+    p.add_argument("--interpolate",action="store_true",help="use local motion estimation when increasing FPS")
+    p.add_argument("--ramp",action="store_true",help="ease into and out of moving cutaways")
+    p.add_argument("--precise-preview",action="store_true",help="preview at the selected FPS for frame cuts")
     p.add_argument("--preview",action="store_true",help="540p preview with contact sheet")
     p.add_argument("--look",choices=LOOKS,help="type, motion and framing treatment")
     p.add_argument("--speaker",help="optional lower third, e.g. \"Name | Role\"")
     p.add_argument("--no-archive",action="store_true",help="keep this export out of Studio edits")
     p.add_argument("--best",action="store_true",help="start on a highly ranked hook for a long take")
     p.add_argument("--tight",action="store_true",help="remove confident isolated hesitations")
+    p.add_argument("--model-free",action="store_true",help="skip speech and vision models, use a matching .srt if present")
     p.add_argument("--hint",default="",help="names or terms to help speech recognition")
     p.add_argument("--pace",choices=["quiet","balanced","energetic","learned"],default="balanced")
     p.add_argument("--music",default="auto",help="auto, off, or one music file")
@@ -71,7 +82,7 @@ def edit(args, work):
         if args.take in refs:
             refs.remove(args.take)
         if len(refs)<2:
-            if args.look=="auto" or args.ref:
+            if (args.look=="auto" and args.preset=="auto") or args.ref:
                 raise SystemExit("Add two or more videos to References, or clear Styles and choose a specific Look.")
             refs=[]
     if not 1 <= args.seconds <= 180 or not math.isfinite(args.start) or args.start<0:

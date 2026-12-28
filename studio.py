@@ -6,6 +6,8 @@ from copy import deepcopy
 import queue
 import shutil
 import art_direction as art
+import render_clock
+import creative
 import studio_update as updates
 import subprocess
 import sys
@@ -213,8 +215,10 @@ class Studio:
         meter.configure(height=3)
         meter.pack(fill="x",pady=(0,9))
         self.progress=ttk.Progressbar(meter,mode="indeterminate")
+        self.pause_path=ROOT/".work"/f"pause-{os.getpid()}"
+        self.pause_button=tk.Button(action,text="Pause",command=self.toggle_pause,bg=FIELD,fg=MINT,bd=0,padx=9,pady=7)
         self.steps={}
-        for name,title in [("render","Export 1080p"),("preview","Preview"),("plan","Build plan")]:
+        for name,title in [("render","Export video"),("preview","Preview"),("plan","Build plan")]:
             btn=self.button(action,title,lambda mode=name:self.run(mode),name=="plan")
             btn.configure(padx=18,pady=8)
             btn.pack(side="right",padx=(8,0))
@@ -290,9 +294,15 @@ class Studio:
             ("Look","look","auto",art.LOOKS),
             ("Pace","pace","balanced",["balanced","energetic","quiet","learned"]),
             ("Language","language","auto",["auto","en","hi"]),
+            ("Content","preset","auto",["auto",*creative.PROFILES]),
+            ("Caption font","font","auto",["auto",*creative.FONTS]),
+            ("Text motion","motion","auto",["auto",*creative.MOTIONS]),
+            ("Color","grade","auto",["auto",*creative.GRADES]),
+            ("Export FPS","fps","30",["source","24","25","30","50","60","90","120"]),
+            ("Width (px)","width","1080",["720","1080","1440","2160"]),
             ("Start (s)","start","0",None),("Max length (s)","seconds","60",None),
             ("Name | Role","speaker","",None),("Remove (s)","remove","",None),("Word fixes","fix","",None)]:
-            row=panel(setup if choices else details,PANEL)
+            row=panel(setup if key in ("look","pace","language") else details,PANEL)
             row.pack(fill="x",padx=16,pady=5)
             self.label(row,title,10,TEXT).pack(side="left")
             var=self.inputs[key]=tk.StringVar(value=value)
@@ -304,10 +314,16 @@ class Studio:
         toggles=panel(details,PANEL)
         toggles.pack(fill="x",padx=12,pady=6)
         for i,(k,title) in enumerate([("best","Find opening"),("tight","Trim fillers"),("sfx","Sound effects"),
-                            ("no-broll","Skip B-roll"),("no-titles","Hide titles"),("mute","No music")]):
+                            ("no-broll","Skip B-roll"),("no-titles","Hide titles"),("mute","No music"),
+                            ("interpolate","Smooth FPS"),("ramp","B-roll ramp"),("model-free","Skip models")]):
             v=self.inputs[k]=tk.BooleanVar()
             tk.Checkbutton(toggles,text=title,variable=v,bg=PANEL,fg=TEXT,activebackground=PANEL,
                     activeforeground=ACCENT,selectcolor=BG).grid(row=i//2,column=i%2,sticky="w",pady=4)
+        self.label(details,"Skip models uses a center crop and text\nfrom a matching .srt beside your video.\nUse Frames to protect the speaker.",9,MUTED).pack(anchor="w",padx=16,pady=4)
+        self.precise=tk.BooleanVar()
+        tk.Checkbutton(details,text="Preview at export FPS",variable=self.precise,bg=PANEL,fg=TEXT,
+                       activebackground=PANEL,activeforeground=ACCENT,selectcolor=BG).pack(anchor="w",padx=12,pady=3)
+        self.label(details,"Preview uses 540p. Above 1080p, exports\nscale up the 1080p composition.",9,MUTED).pack(anchor="w",padx=16,pady=8)
         right=panel(main,PANEL)
         right.pack(side="left",expand=True,fill="both")
         self.defaults=self.current_settings()
@@ -338,7 +354,7 @@ class Studio:
         self.filter_box=ttk.Combobox(self.treebar,textvariable=self.track,state="readonly",width=13)
         self.filter_box.pack(side="left",ipady=3)
         self.filter_box.bind("<<ComboboxSelected>>",lambda e:self.filter_rows())
-        for title,fn in [("Save favorite",self.like),("Cover",self.cover),("Play video",self.play)]:
+        for title,fn in [("Frames",self.frame_review),("Save favorite",self.like),("Cover",self.cover),("Play video",self.play)]:
             self.button(self.treebar,title,fn).pack(side="right",padx=(5,0))
         self.sheet=tk.Label(right,bg=PANEL,bd=0)
         self.sheet.pack(pady=1)
@@ -374,6 +390,7 @@ class Studio:
             return
         self.dirty=False
         self.data=self.video=self.report=None
+        self.precise.set(False)
         for key,value in self.defaults.items():
             self.inputs[key].set(value)
         self.workspace.pack_forget()
@@ -532,7 +549,7 @@ class Studio:
         width=max(10,c.winfo_width()-108)
         duration=max(.01,self.data["output_seconds"])
         def at(frame):
-            return 82+round(min(1,max(0,frame/30/duration))*width)
+            return 82+round(min(1,max(0,render_clock.shifted(self.data["timeline"],frame)/30/duration))*width)
         for i in range(6):
             x=82+width*i/5
             c.create_text(x,12,text=f"{duration*i/5:.1f}s",font=("Segoe UI",8),fill=MUTED)
@@ -606,6 +623,10 @@ class Studio:
         data=json.loads(path.read_text(encoding="utf8"))
         if loaded:
             recipe=data["recipe"]
+            for key in ("ramp","interpolate"):
+                self.inputs[key].set(data["timeline"].get(key,False))
+            self.inputs["fps"].set(data["timeline"].get("export_fps","30"))
+            self.inputs["width"].set(data["timeline"].get("export_width",1080))
             for k in ("take","start","seconds","speaker"):
                 self.inputs[k].set(recipe.get(k,""))
             self.inputs["look"].set(data["style"].get("look","auto"))
@@ -613,8 +634,9 @@ class Studio:
             self.inputs["mute"].set(not recipe.get("music"))
             self.inputs["sfx"].set(recipe.get("sfx",False))
             self.inputs["ref"].set("|".join(recipe.get("refs",[])))
-            for k,default in (("language","auto"),("pace","balanced"),("remove",""),("fix",""),
-                              ("no-broll",False),("no-titles",False),("tight",False),("best",False)):
+            for k,default in (("preset","auto"),("font","auto"),("motion","auto"),("grade","auto"),
+                              ("language","auto"),("pace","balanced"),("remove",""),("fix",""),
+                              ("model-free",False),("no-broll",False),("no-titles",False),("tight",False),("best",False)):
                 self.inputs[k].set(recipe.get("controls",{}).get(k,default))
             self.status.configure(text="Loaded "+path.name+"   /   Select a caption or double-click a row to edit.")
         self.home.pack_forget()
@@ -649,6 +671,8 @@ class Studio:
                 self.rows[row]=item
         for role,choice in data["style"].get("sources",{}).items():
             add(None,role,choice["reference"])
+        if timeline.get("render_rate"):
+            add(None,"Design",f"Export {timeline['export_width']} px at {timeline['export_fps']} FPS")
         for note in data.get("graphics_notes",[]):
             add(None,"Design",note)
         for t,why in data["review_source_seconds"]:
@@ -657,19 +681,23 @@ class Studio:
             add(0,"Check edit",why)
         for t,end,why in data["removed_source_seconds"]:
             add(t,"Cut raw",f"Until {end:.2f}s   ·   {why}")
+        def stamp(item):
+            return render_clock.shifted(timeline,item["frame"])/30
+        for a,b in timeline.get("frame_cuts",[]):
+            add(render_clock.shifted(timeline,a)/30,"Frame cut",f"Removed {(b-a)/30:.4f} s")
         for line in timeline["captions"]:
-            add(line["frame"]/30,"Caption",line["text"],line)
+            add(stamp(line),"Caption",line["text"],line)
         for title in timeline["titles"]:
             hidden="  ·  hidden by insert" if title.get("end")==title["frame"] else ""
-            add(title["frame"]/30,"Headline",title["word"]+hidden,title)
+            add(stamp(title),"Headline",title["word"]+hidden,title)
         if timeline.get("lower_third"):
             item=timeline["lower_third"]
-            add(item["frame"]/30,"Speaker",item["name"]+"   "+item["role"])
+            add(stamp(item),"Speaker",item["name"]+"   "+item["role"])
         for ev in timeline["events"]:
-            add(ev["frame"]/30,"Transition",ev["kind"]+("  ·  covered" if ev.get("covered") else ""),ev)
+            add(stamp(ev),"Transition",ev["kind"]+("  ·  covered" if ev.get("covered") else ""),ev)
         for s in timeline["cutaways"]:
             info=f"{s['asset']}  ·  {(s['end']-s['frame'])/30:.1f}s  ·  {s.get('placement','auto')}  ·  {s.get('reason','')}"
-            add(s["frame"]/30,"B-roll",info,s)
+            add(stamp(s),"B-roll",info,s)
         for h in data["story"]["hook_options"]:
             add(h["start"],"Hook raw",h["text"])
         for note in data["story"]["notes"]:
@@ -685,6 +713,7 @@ class Studio:
     def edited(self,message):
         self.dirty=True
         plan=self.data["timeline"]
+        plan.pop("caption_anchors",None)
         self.data.pop("checks",None)
         self.data["graphics_notes"]=[]
         art.arrange_graphics(plan,self.data["recipe"].get("speaker",""))
@@ -717,6 +746,13 @@ class Studio:
             out.write_text(json.dumps(plan,indent=2,ensure_ascii=False),encoding="utf8")
             self.show(out)
             self.status.configure(text="Saved "+out.name)
+
+    def frame_review(self):
+        if not self.video or not self.video.is_file():
+            self.status.configure(text="Preview or export first to step through frames.")
+            return
+        import frame_review
+        frame_review.open_viewer(self)
 
     def cover(self):
         if self.video and self.video.with_suffix(".cover.jpg").is_file():
@@ -880,13 +916,27 @@ class Studio:
 
     def prepared(self,settings):
         changed={k for k in settings if settings[k]!=self.settings[k]}
-        if changed-{"look","speaker"}:
+        if changed-{"look","speaker","fps","width","interpolate","ramp","font","motion","grade"}:
             raise ValueError("Source or timing settings changed. Restore the original settings or build a new plan.")
         data=deepcopy(self.data)
         if changed:
+            data["timeline"].update(interpolate=settings["interpolate"],ramp=settings["ramp"])
+            data["timeline"].update(export_fps=settings["fps"],export_width=int(settings["width"]))
             for k in ("look","speaker"):
                 if k in changed:
                     art.override(data,k,settings[k])
+            controls=data["recipe"].setdefault("controls",{})
+            for key in ("font","motion","grade"):
+                if key in changed:
+                    controls[key]=settings[key]
+            if "font" in changed or ("look" in changed and settings["font"]!="auto"):
+                base=data["recipe"].get("base_type",{}).get("typeface","Segoe UI Black")
+                data["style"]["typeface"]=base if settings["font"]=="auto" else settings["font"]
+                data["timeline"].pop("caption_anchors",None)
+            if "motion" in changed:
+                data["style"]["caption_motion"]=settings["motion"]
+            if "grade" in changed:
+                data["style"]["grade_name"]=settings["grade"]
             data.pop("checks",None)
             try:
                 art.arrange_graphics(data["timeline"],data["recipe"].get("speaker",""))
@@ -926,7 +976,20 @@ class Studio:
             args+=["--plan-only"]
         if mode=="preview":
             args+=["--preview"]
+            if self.precise.get():
+                args+=["--precise-preview"]
         return args
+
+    def toggle_pause(self):
+        if self.pause_path.exists():
+            self.pause_path.unlink()
+            self.pause_button.configure(text="Pause")
+            self.status.configure(text="Resuming render...")
+        else:
+            self.pause_path.parent.mkdir(exist_ok=True)
+            self.pause_path.touch()
+            self.pause_button.configure(text="Resume")
+            self.status.configure(text="Pause requested at the next render frame.")
 
     def run(self,mode):
         if self.busy or (mode=="plan" and not self.replace_allowed()):
@@ -937,6 +1000,10 @@ class Studio:
             self.status.configure(text=str(e))
             return
         self.busy=True
+        self.pause_path.unlink(missing_ok=True)
+        if mode!="plan":
+            self.pause_button.configure(text="Pause")
+            self.pause_button.pack(side="right",before=self.steps["render"],padx=4)
         self.running_settings=self.current_settings()
         self.progress.place(x=0,y=0,relwidth=1,height=3)
         self.progress.start(18)
@@ -947,7 +1014,7 @@ class Studio:
             last="Could not start the editor."
             path=None
             try:
-                with subprocess.Popen(cmd,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                with subprocess.Popen(cmd,cwd=ROOT,env=dict(os.environ,REELS_PAUSE=str(self.pause_path)),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                          text=True,encoding="utf8",errors="replace",creationflags=subprocess.CREATE_NO_WINDOW) as proc:
                     for line in proc.stdout:
                         if line.startswith("INFO:") or not line.strip():
@@ -973,6 +1040,8 @@ class Studio:
             if msg[0]=="progress":
                 self.status.configure(text=msg[1][:115])
             else:
+                self.pause_button.pack_forget()
+                self.pause_path.unlink(missing_ok=True)
                 self.progress.stop()
                 self.progress.place_forget()
                 self.busy=False
@@ -981,7 +1050,7 @@ class Studio:
                 if msg[1]:
                     self.show(msg[1])
                     self.settings=self.running_settings
-                    if self.data.get("checks",{}).get("video")==[1080,1920]:
+                    if self.data.get("checks",{}).get("video",[0])[0]>=720:
                         self.status.configure(text="Exported. Your reel and template are also in style reference / Studio edits.")
                     else:
                         self.status.configure(text=f"Saved {msg[1].name}   /   Check the review rows before sharing.")

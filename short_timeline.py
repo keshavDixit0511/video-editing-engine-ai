@@ -1,4 +1,4 @@
-"""Speech edits share one 30 fps clock for pictures, captions and audio."""
+"""Speech planning uses 30 ticks per second. Frame cuts use the export clock."""
 from bisect import bisect_right
 import math
 import re
@@ -49,7 +49,8 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
     level = 10*np.log10(frame_power(audio)+1) - 90.31
     quiet = level < np.clip(np.percentile(level, 15)+7, -48, -33)
     words = [dict(w) for w in speech_words(transcript) if w["start"] < n/FPS]
-    if not words or np.all(quiet):
+    manual_text = transcript.get('manual', False)
+    if (not words and not manual_text) or np.all(quiet):
         raise SystemExit("No clear speech detected. Check the audio or try --language en or hi.")
     keep = np.ones(n, dtype=bool)
     changes, review = [], []
@@ -105,7 +106,9 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
     # Pick an ending at a sentence break or gap near the requested limit.
     track = np.r_[0, np.cumsum(keep)]
     limit = round(seconds*FPS)
-    if track[-1] > limit:
+    if track[-1] > limit and manual_text:
+        remove(np.searchsorted(track, limit), n, 'duration limit')
+    elif track[-1] > limit:
         endings, breaks = [], []
         for j, w in enumerate(words):
             end = min(n, math.ceil(w["end"]*FPS))
@@ -132,7 +135,7 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
         b = min(n,max(a+1,round(w["end"]*FPS)))
         # Whisper can include the preceding silence in a word timestamp.
         voiced = np.flatnonzero(~quiet[a:b] & keep[a:b])
-        if len(voiced) and voiced[0] >= 4:
+        if not manual_text and len(voiced) and voiced[0] >= 4:
             a += int(voiced[0])
         if track[b]-track[a] < 1:
             continue
@@ -143,7 +146,7 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
         else:
             final.append(dict(word=w["word"], start=start, end=end,
                               segment=bisect_right(ends,a)))
-    if not final or track[-1] < 8:
+    if (not final and not manual_text) or track[-1] < 8:
         raise SystemExit("Too little usable speech. Check the take and selected time range.")
     clipped = np.count_nonzero(audio >= 32760) + np.count_nonzero(audio <= -32760)
     if clipped > .0003 * audio.size:

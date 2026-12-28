@@ -7,6 +7,7 @@ import unicodedata
 import numpy as np
 
 from short_timeline import FPS
+from render_clock import shifted
 
 HEADER = """[Script Info]
 ScriptType: v4.00+
@@ -101,23 +102,21 @@ def plate(start,end,x,y,w,h,color,alpha="00",motion=""):
 
 
 def nameplate(item,color):
-    a,b=item["frame"],item["end"]
+    a,b=0,FPS
     name,role=safe(item["name"]),safe(item["role"])
     size=min(74, int(726/max(.01,width(name,"Segoe UI"))))
     sub=min(45, int(726/max(.01,width(role,"Segoe UI"))))
     w=round(max(size*width(name,"Segoe UI"),sub*width(role,"Segoe UI")))+84
-    y,h=(914,164) if role else (945,108)
-    reveal=r"\fad(65,150)\fscx12\t(0,255,0.5,\fscx100)"
-    lines=[plate(a,b,82,y,w,h,"211913","16",reveal),
-           plate(a,b,82,y,9,h,color,"00",r"\fad(60,120)")]
+    y,h=(128,164) if role else (156,108)
+    lines=[plate(a,b,82,y,w,h,"211913","08"), plate(a,b,82,y,9,h,color)]
     for label,fs,cy,ink in [(name,size,y+53,"FFFFFF"),(role,sub,y+115,color)]:
         if label:
-            tags=rf"\an4\move(105,{cy},122,{cy},0,165)\fnSegoe UI\fs{fs}\shad0\bord0\1c&H{ink}&\fad(95,135)"
-            lines.append(event(a+3,b,tags,label))
+            tags=rf"\an4\pos(105,{cy})\fnSegoe UI\fs{fs}\shad0\bord0\1c&H{ink}&"
+            lines.append(event(a,b,tags,label))
     return lines
 
 
-def captions(work,groups,profile,duration,lines_plan=None,speaker=None):
+def captions(work,groups,profile,duration,lines_plan=None,speaker=None,plan=None):
     font=profile.get("typeface","Segoe UI Black")
     look=profile.get("look","clean")
     # Lift low-luminance colors against the dark plate, retaining the reference hue.
@@ -125,9 +124,13 @@ def captions(work,groups,profile,duration,lines_plan=None,speaker=None):
     lift=max(0,152-sum(a*b for a,b in zip(rgb,(.2126,.7152,.0722))))
     color="".join(f"{min(255,round(x+lift)):02X}" for x in reversed(rgb))
     border=0 if look=="editorial" else 5
-    lines=[HEADER.format(height=1920,font=font,size=profile["font"],outline=border,shadow=3 if border else 0)]
+    # Rasterize one transparent tile per distinct word highlight. The compositor
+    # places these at the real output frame rate without ASS time quantization.
+    tiles=[]
+    lines=[HEADER.format(height=420,font=font,size=profile["font"],outline=border,shadow=3 if border else 0)]
     if speaker:
         lines.extend(nameplate(speaker,color))
+        tiles.append(None)
     subs=[]
     for i,raw_group in enumerate(groups):
         group=timed_words(raw_group)
@@ -135,19 +138,17 @@ def captions(work,groups,profile,duration,lines_plan=None,speaker=None):
         start=group[0]["start"]
         end=min(duration,group[-1]["end"]+6,groups[i+1][0]["start"] if i+1<len(groups) else duration)
         phrase=" ".join(w["word"].strip() for w in group)
-        subs.append(srt_cue(i+1, start/FPS, end/FPS, phrase))
+        begin,finish=shifted(plan or {},start),shifted(plan or {},end)
+        if finish-begin>.03:
+            subs.append(srt_cue(len(subs)+1, begin/FPS, finish/FPS, phrase))
         parts=[safe(w["word"].strip()) for w in group]
         if look=="impact":
             parts=[s.upper() for s in parts]
-        size,split,w=layout(parts,font,profile["font"]+8*setting.get("emphasis",False))
+        face="Nirmala UI" if any("\u0900"<=c<="\u097f" for c in phrase) else font
+        size,split,w=layout(parts,face,profile["font"]+8*setting.get("emphasis",False))
         h=size*(2 if split else 1)
-        y=min(1520-h//2,max(278+h//2,round(1920*setting.get("render_y",setting.get("y",profile["caption_y"])))))
-        x=510
-        if look=="editorial":
-            lines.append(plate(start,end,x-w//2-31,y-h//2-5,w+62,h+14,"211711","10"))
-            lines.append(plate(start,end,x-w//2-31,y-h//2-5,6,h+14,color,"00",r"\fscy20\t(0,120,\fscy100)"))
-        elif look=="impact":
-            lines.append(plate(start,end,x-w//2,y+h//2+7,w,8,color,"00",r"\fscx12\t(0,160,0.55,\fscx100)"))
+        x,y=540,210
+        target=setting.get("render_y",setting.get("y",profile["caption_y"]))
         for j,word in enumerate(group):
             t=word["start"]
             stop=group[j+1]["start"] if j+1<len(group) else end
@@ -156,12 +157,19 @@ def captions(work,groups,profile,duration,lines_plan=None,speaker=None):
                 if k:
                     text+=r"\N" if k==split else " "
                 text+=(r"{\1c&H"+color+"&}"+part+r"{\1c&HFFFFFF&}") if k==j else part
-            tags=rf"\pos({x},{y})\q2\fs{size}"
-            if j==0 and look=="impact" and stop-t>=4:
-                tags+=r"\fscx94\fscy94\t(0,98,\fscx100\fscy100)"
-            lines.append(event(t,stop,tags,text))
+            a=len(tiles)*FPS
+            b=a+FPS
+            if look=="editorial":
+                lines.append(plate(a,b,x-w//2-31,y-h//2-5,w+62,h+14,"211711","08"))
+                lines.append(plate(a,b,x-w//2-31,y-h//2-5,6,h+14,color))
+            elif look=="impact":
+                lines.append(plate(a,b,x-w//2,y+h//2+7,w,8,color))
+            tags=rf"\pos({x},{y})\q2\fn{face}\fs{size}"
+            lines.append(event(a,b,tags,text))
+            tiles.append((t,stop,target,i,start,end))
     (work/"words.ass").write_text("".join(lines),encoding="utf-8-sig")
     (work/"short.srt").write_text("".join(subs),encoding="utf-8")
+    return tiles
 
 
 def title_masks(work, profile, selected):

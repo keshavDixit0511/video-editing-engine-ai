@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import cv2
+import creative
 import numpy as np
 
 from local_analysis import offline,signature
@@ -17,8 +18,13 @@ def cutaways(folder,decision,work):
     if not assets:
         return []
     captions=decision["captions"]
-    text=[" ".join(line["text"] for line in captions[max(0,i-1):i+2]) for i in range(len(captions))]
-    scores=offline("match",work,dict(text=text,assets=[signature(p) for p in assets]))
+    if not captions:
+        return []
+    if decision.get("model_free"):
+        scores={p.name:[0.]*len(captions) for p in assets}
+    else:
+        text=[" ".join(line["text"] for line in captions[max(0,i-1):i+2]) for i in range(len(captions))]
+        scores=offline("match",work,dict(text=text,assets=[signature(p) for p in assets]))
     tags = {}
     for p in assets:
         if p.name in scores:
@@ -60,7 +66,8 @@ def grade(samples,style):
     brightness=np.clip((120-level)*.18,-10,12)+np.clip((target.mean()-base.mean())*.06,-4,4)
     contrast=np.median([s["contrast"] for s in samples])
     gain=float(np.clip(1+.004*(np.median([r.get("contrast",52) for r in ref])-contrast),.94,1.09))
-    return dict(offset=np.round(tint+brightness,2).tolist(),contrast=round(gain,3))
+    bias,contrast=creative.GRADES.get(style.get("grade_name"),creative.GRADES["natural"])
+    return dict(offset=np.round(tint+brightness+bias,2).tolist(),contrast=round(gain*contrast,3))
 
 
 def interpolate(samples,frame):
@@ -124,6 +131,7 @@ class Effects:
         self.look=style.get("look","clean")
         self.hue=tuple(reversed(style["accent"]))
         self.table=None
+        self.grade_buffers=None
         grade=decision.get("grade")
         if grade:
             indices=np.arange(256,dtype=np.float32)[:,None]
@@ -144,8 +152,9 @@ class Effects:
         asset=self.folder/shot["asset"]
         elapsed=i-shot["frame"]
         length=shot["end"]-shot["frame"]
-        progress=elapsed/max(1,length-1)
-        if elapsed==0 or asset!=self.asset:
+        progress=min(1,elapsed/max(1,length-1))
+        if shot is not getattr(self,"active_shot",None):
+            self.active_shot=shot
             self.close()
             self.asset=asset
             self.cap=self.picture=None
@@ -168,7 +177,11 @@ class Effects:
                 if first:
                     self.cap.set(cv2.CAP_PROP_POS_FRAMES,first)
         if self.cap and not self.exhausted:
-            target=round(elapsed*self.fps/30)
+            position=elapsed
+            if self.plan.get("ramp"):
+                u=elapsed/length
+                position=length*u*u*(3-2*u)
+            target=round(position*self.fps/30)
             while self.pos<target:
                 ok,f=self.cap.read()
                 self.pos+=1
@@ -197,41 +210,33 @@ class Effects:
         self.count+=1
 
     def apply(self,frame,i,source,event):
+        self.occupied=[]
+        self.hand_boxes=[]
+        if self.samples:
+            near=min(self.samples,key=lambda s:abs(s["t"]*30-source))
+            self.hand_boxes=[(x*1080-90,y*1920-120,x*1080+90,y*1920+120) for x,y in near.get("hands",[])]
         if self.table is not None:
-            toned=cv2.LUT(frame,self.table)
+            if self.grade_buffers is None:
+                # The encoder may still own the previous result. Alternate two
+                # output arrays and keep intermediate buffers private to grading.
+                self.grade_buffers=[np.empty_like(frame),np.empty_like(frame)]
+                self.grade_mix=np.empty_like(frame)
+                self.skin_mask=np.empty(frame.shape[:2],np.uint8)
+            self.grade_buffers.reverse()
+            toned=cv2.LUT(frame,self.table,dst=self.grade_buffers[0])
             # Partial protection on skin-like chroma, independent of luminance.
             small=cv2.resize(frame,(135,240))
             skin=cv2.inRange(cv2.cvtColor(small,cv2.COLOR_BGR2YCrCb),(0,131,77),(255,177,133))
-            cv2.copyTo(cv2.addWeighted(frame,.60,toned,.40,0),cv2.resize(skin,(1080,1920),interpolation=cv2.INTER_NEAREST),toned)
+            cv2.resize(skin,(1080,1920),dst=self.skin_mask,interpolation=cv2.INTER_NEAREST)
+            cv2.addWeighted(frame,.60,toned,.40,0,dst=self.grade_mix)
+            cv2.copyTo(self.grade_mix,self.skin_mask,toned)
             frame=toned
         shot=next((s for s in self.plan["cutaways"] if s["frame"]<=i<s["end"]),None)
         if shot:
             self.insert(frame,shot,i)
-        else:
-            for call in self.plan["callouts"]:
-                age=i-call["frame"]
-                if not 0<=age<29:
-                    continue
-                anchor=interpolate(self.samples,source) or call["anchor"]
-                x=int(np.clip(anchor[0]*1080,140,885))
-                y=int(np.clip(anchor[1]*1920-120,300,1420))
-                pct=call["percent"]
-                u=min(1,(age+1)/9,(29-age)/6)
-                if pct is not None:
-                    x,y=827,805
-                    cv2.circle(frame,(x,y),90,(26,23,22),-1,cv2.LINE_AA)
-                    cv2.ellipse(frame,(x,y),(79,79),-90,0,360*u*pct/100,self.hue,10,cv2.LINE_AA)
-                    label=str(pct)+"%"
-                    size=cv2.getTextSize(label,cv2.FONT_HERSHEY_DUPLEX,1.35,3)[0][0]
-                    cv2.putText(frame,label,(x-size//2,y+15),cv2.FONT_HERSHEY_DUPLEX,1.35,(255,255,255),3,cv2.LINE_AA)
-                else:
-                    for k in range(5):
-                        theta=-2.5+k*.47
-                        vec=np.array([np.cos(theta),np.sin(theta)])
-                        cv2.line(frame,tuple(np.int32([x,y]+vec*28)),tuple(np.int32([x,y]+vec*(28+52*u))),self.hue,8,cv2.LINE_AA)
         if event and event["kind"]=="wipe":
             age=i-event["frame"]
-            if age==-1:
+            if -1.5<=age<0:
                 self.outgoing=frame.copy()
             if 0<=age<6 and self.outgoing is not None:
                 x=int((age+1)*219)
@@ -241,10 +246,60 @@ class Effects:
                 cv2.line(frame,(x,0),(x-180,1920),self.hue,32,cv2.LINE_AA)
             if age>=6:
                 self.outgoing=None
+        return frame
+
+    def graphics(self,frame,i,source,faces,shot):
+        from safe_type import overlap
+        def free(box):
+            return not any(overlap(box,b) for b in faces+self.occupied)
+        if not shot:
+            for call in self.plan["callouts"]:
+                age=i-call["frame"]
+                if not 0<=age<29:
+                    continue
+                anchor=interpolate(self.samples,source) or call["anchor"]
+                x=int(np.clip(anchor[0]*1080,140,885))
+                y=int(np.clip(anchor[1]*1920-120,300,1420))
+                pct=call["percent"]
+                u=min(1,(age+1)/9,(29-age)/6)
+                if call.get("fact"):
+                    tag,label=call["fact"]
+                    for x,y in ((108,870),(523,887),(112,410),(110,1110)):
+                        box=(x,y,x+395,y+161)
+                        if free(box):
+                            self.occupied.append(box)
+                            cv2.rectangle(frame,(x,y),(x+394,y+160),(32,25,23),-1)
+                            cv2.rectangle(frame,(x,y),(x+round(394*u),y+7),self.hue,-1)
+                            cv2.putText(frame,tag,(x+24,y+55),cv2.FONT_HERSHEY_DUPLEX,1,self.hue,2,cv2.LINE_AA)
+                            factor=min(2,348/cv2.getTextSize(label,0,1,3)[0][0])
+                            cv2.putText(frame,label,(x+24,y+129),0,factor,(255,255,255),3,cv2.LINE_AA)
+                            break
+                elif pct is not None:
+                    x,y=next(((a,b) for a,b in [(827,805),(180,795),(820,1100),(194,401)]
+                              if free((a-96,b-96,a+96,b+96))),(None,None))
+                    if x is None:
+                        continue
+                    self.occupied.append((x-96,y-96,x+96,y+96))
+                    cv2.circle(frame,(x,y),90,(26,23,22),-1,cv2.LINE_AA)
+                    cv2.ellipse(frame,(x,y),(79,79),-90,0,360*u*pct/100,self.hue,10,cv2.LINE_AA)
+                    label=str(pct)+"%"
+                    size=cv2.getTextSize(label,cv2.FONT_HERSHEY_DUPLEX,1.35,3)[0][0]
+                    cv2.putText(frame,label,(x-size//2,y+15),cv2.FONT_HERSHEY_DUPLEX,1.35,(255,255,255),3,cv2.LINE_AA)
+                else:
+                    if not free((x-95,y-95,x+95,y+95)):
+                        continue
+                    self.occupied.append((x-95,y-95,x+95,y+95))
+                    for k in range(5):
+                        theta=-2.5+k*.47
+                        vec=np.array([np.cos(theta),np.sin(theta)])
+                        cv2.line(frame,tuple(np.int32([x,y]+vec*28)),tuple(np.int32([x,y]+vec*(28+52*u))),self.hue,8,cv2.LINE_AA)
         # Keep a fixed alternative brand position for the whole reel if a title occupies the top.
         if self.logo is not None:
             h,w=self.logo.shape[:2]
             top=1560 if any(t.get("end",t["frame"]+40)>t["frame"] for t in self.plan.get("titles",[])) else 172
+            if not free((74,top,74+w,top+h)):
+                return frame
+            self.occupied.append((74,top,74+w,top+h))
             dest=frame[top:top+h,74:74+w]
             alpha=self.logo[:,:,3:4]/255 if self.logo.shape[2]==4 else 1
             dest[:]=self.logo[:,:,:3]*alpha+dest*(1-alpha)

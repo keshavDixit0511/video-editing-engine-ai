@@ -1,5 +1,6 @@
 """Estimate visual rhythm and caption-like regions without copying any reference assets."""
 import subprocess
+from tempfile import TemporaryFile
 import re
 from collections import Counter
 
@@ -7,12 +8,7 @@ import cv2
 import numpy as np
 
 
-def timing(path):
-    # Preserve native frame spacing for fast cuts that 5 fps style sampling misses.
-    result=subprocess.run(["ffmpeg","-v","info","-nostdin","-threads","3","-i",str(path),"-t","45",
-        "-an","-vf","scale=160:160:force_original_aspect_ratio=decrease,select='gt(scene,0.26)',showinfo",
-        "-f","null","-"],capture_output=True)
-    log=result.stderr.decode(errors="replace")
+def timing(path,log):
     cuts=[]
     for t in re.findall(r"pts_time:\s*([.\d]+)",log):
         t=float(t)
@@ -62,13 +58,18 @@ def text_band(frame, gray):
 
 def sample(path):
     # FFmpeg handles phone rotation and variable frame rates.
-    cmd = ["ffmpeg","-nostdin","-v","error","-i",str(path),"-t","45","-vf",
+    # Decode each source once. Split off a second output for scene timing at
+    # native cadence and keep the original 5 fps stream for style measurement.
+    cmd = ["ffmpeg","-nostdin","-v","info","-nostats","-threads","3","-i",str(path),"-t","45","-vf",
            "fps=5,scale=270:480:force_original_aspect_ratio=decrease,pad=270:480:(ow-iw)/2:(oh-ih)/2",
-           "-pix_fmt","bgr24","-f","rawvideo","pipe:1"]
+           "-pix_fmt","bgr24","-f","rawvideo","pipe:1",
+           "-t","45","-an","-vf","scale=160:160:force_original_aspect_ratio=decrease,select='gt(scene,0.26)',showinfo",
+           "-f","null","-"]
     cuts, motion, bands, colors, text_colors = [], [], [], [], []
     last = None
     luminance, contrast, tint, zooms, shifts, widths = [],[],[],[],[],[]
-    with subprocess.Popen(cmd,stdout=subprocess.PIPE) as proc:
+    # showinfo can exceed a Windows pipe buffer before the next video frame.
+    with TemporaryFile() as log, subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=log) as proc:
         i = 0
         while True:
             buf = proc.stdout.read(270*480*3)
@@ -106,9 +107,12 @@ def sample(path):
                 colors.append(frame[::7,::7].reshape(-1,3))
             last = thumb
             i += 1
+        proc.wait()
+        log.seek(0)
+        details=log.read().decode(errors="replace")
     if proc.returncode or not colors:
         raise SystemExit(f"Couldn't read reference video: {path.name}")
-    precise,accents=timing(path)
+    precise,accents=timing(path,details)
     cuts=precise or cuts
     pace = float(np.median(np.diff([0]+cuts+[i/5]))) if cuts else min(4.2,i/5)
     speed = float(np.median(motion)) if motion else 0
@@ -129,7 +133,9 @@ def sample(path):
         hue = Counter((hsv[:,0]//6).tolist()).most_common(1)[0][0]*6+3
         accent = cv2.cvtColor(np.uint8([[[hue,186,255]]]),cv2.COLOR_HSV2RGB)[0,0].tolist()
         break
-    return dict(reference=path.name, seconds=i/5, cuts=cuts, shot=round(pace,2),
+    # Measure vertical travel of the detected text band between samples.
+    drift=float(np.median(np.abs(np.diff([float(t[0]) for t in bands])))) if len(bands)>=4 else 0
+    return dict(caption_travel=round(drift,4),reference=path.name, seconds=i/5, cuts=cuts, shot=round(pace,2),
                 onset_rate=round(len(accents)/(i/5),3),
                 cut_on_sound=round(sum(any(abs(t*30-b)<=3 for b in accents) for t in cuts)/max(1,len(cuts)),3),
                 light=round(float(np.median(luminance or [120])),1),
@@ -150,7 +156,9 @@ def combine(profiles):
     accent = next((p["accent"] for p in profiles if p["accent"]),[255,215,65])
     height = median("text_height")
     y = median("caption_y")
-    return dict(shot=round(shot,2), accent=accent, words=2 if height>.052 or shot<1.8 else 3,
+    travel=max(p.get("caption_travel",0) for p in profiles)
+    motion_type="lift" if travel>.028 else ("pop" if shot<1.7 else "steady")
+    return dict(shot=round(shot,2), caption_motion=motion_type, accent=accent, words=2 if height>.052 or shot<1.8 else 3,
                 typeface="Impact" if median("density")>4 else "Segoe UI Black",
                 font=int(np.clip(height*2350,82,114)), punch=round(float(np.clip(.043+motion*.002+median("zoom")*.65,.05,.118)),3),
                 # Leave the face clear and keep the main caption out of app controls.

@@ -1,14 +1,18 @@
 """Plan once, review, and render locally. Heavy inference never overlaps encoding."""
 import json
+from fractions import Fraction
 from pathlib import Path
 import re
 import subprocess
 
 import art_direction as art
+import creative
 import decisions
 import director_fx
 from local_analysis import offline, signature, transcribe
+import manual_media
 import quality
+import render_clock
 import reference_library
 import short_sound
 import short_timeline as tl
@@ -25,11 +29,17 @@ def validate(plan,style,audio,assets):
             or any(not 0<=a<b<=len(audio) for a,b in spans)
             or any(a<c for (_,c),(a,_) in zip(spans,spans[1:]))):
         raise SystemExit("Invalid timeline. Use --remove to change the source cuts, then regenerate the plan.")
-    if not plan["captions"] or style["typeface"] not in ("Segoe UI","Segoe UI Black","Impact","Arial","Arial Black","Nirmala UI"):
+    if (not plan["captions"] and not plan.get("model_free")) or style["typeface"] not in creative.FONTS:
         raise SystemExit("The plan needs captions and a supported font.")
     if not (0.25<=style["shot"]<=20 and 32<=style["font"]<=150 and
             len(style["accent"])==3 and all(isinstance(c,int) and 0<=c<=255 for c in style["accent"])):
         raise SystemExit("Check the font size, shot interval and accent in the plan.")
+    for l,t,r,b in plan.get("protected_boxes",[]):
+        if not (0<=l<r<=1080 and 0<=t<b<=1920):
+            raise SystemExit("Invalid protected area.")
+    for anchor in plan.get("caption_anchors",{}).values():
+        if len(anchor)!=2 or not all(isinstance(x,int) for x in anchor):
+            raise SystemExit("Invalid caption anchor.")
     prev=-1
     for line in plan["captions"]:
         if not (prev<line["frame"]<line["end"]<=total and .13<=line["y"]<=.77):
@@ -82,7 +92,9 @@ def process(args,work,report,refs,cuts,fixes,meter):
         "-ac","1","-c:a","pcm_s16le",str(audiofile)],check=True)
     audio=tl.read_audio(audiofile)
     ident=dict(file=source,start=args.start,duration=len(audio)/tl.FPS)
-    observations=offline("scan",work,dict(**ident,dims=dims))
+    model_free=args.model_free or bool(report and report["timeline"].get("model_free"))
+    observations=(manual_media.measure(take,args.start,ident["duration"]) if model_free
+                  else offline("scan",work,dict(**ident,dims=dims)))
     if report is not None:
         style=report["style"]
         if args.look is not None:
@@ -90,6 +102,13 @@ def process(args,work,report,refs,cuts,fixes,meter):
         if args.speaker is not None:
             art.override(report,"speaker",args.speaker)
         plan=report["timeline"]
+        for field,key in (("font","typeface"),("motion","caption_motion"),("grade","grade_name")):
+            value=getattr(args,field)
+            if value!="auto":
+                style[key]=value
+                recipe.setdefault("controls",{})[field]=value
+        if "grade_name" in style and plan.get("grade") is not None:
+            plan["grade"]=director_fx.grade(observations,style)
         music=recipe["music"]
         music=Path(music) if music else None
         if music and not music.is_file():
@@ -105,10 +124,11 @@ def process(args,work,report,refs,cuts,fixes,meter):
         elif refs:
             library=reference_library.candidates(refs,take)
         else:
-            style=art.standalone(args.look)
-        transcript=transcribe(audiofile,work,args.language,args.hint,ident)
+            style=art.standalone("clean" if args.look=="auto" else args.look)
+        transcript=(manual_media.subtitles(take,args.start,ident["duration"]) if model_free
+                    else transcribe(audiofile,work,args.language,args.hint,ident))
         spans,words,changes,review,story=decisions.editorial(audio,transcript,observations,args.seconds,
-            cuts,args.keep_retakes,args.best,args.tight)
+            cuts,args.keep_retakes or model_free,args.best,args.tight and not model_free)
         if fixes:
             for w in words:
                 w["word"]=re.sub(r"[\w\u0900-\u097f]+",lambda m:fixes.get(m[0].casefold(),m[0]),w["word"])
@@ -120,11 +140,13 @@ def process(args,work,report,refs,cuts,fixes,meter):
         style=decisions.preferences(style,args.pace)
         base_type={k:style[k] for k in ("typeface","font")}
         art.direct(style,args.look)
+        story["notes"].append(creative.direct(style,args,"".join(w["word"] for w in words),bool(refs or args.style or args.pace=="learned")))
         reference_rate=(style["sound_reference"]["onset_rate"] if "sound_reference" in style else
                         sum(r.get("onset_rate",0) for r in style["measurements"])/len(style["measurements"]))
         music,beats=short_sound.choose(ROOT,args.music,seconds,style["shot"],reference_rate)
         offset,beats=short_sound.align(beats,spans)
         plan=decisions.arrange(words,spans,style,observations,beats,not args.no_titles)
+        plan["model_free"]=model_free
         plan["music_offset"]=offset
         if not args.no_broll:
             plan["cutaways"]=director_fx.cutaways(args.broll,plan,work)
@@ -134,10 +156,12 @@ def process(args,work,report,refs,cuts,fixes,meter):
                 hook[field]=round(hook[field]+args.start,3)
         if sum(s["turn"] for s in observations)>len(observations)*.22:
             review.append([0,"Frequent head turns. Review framing."])
-        controls={"language":args.language or "auto","pace":args.pace,"remove":", ".join(args.remove),
+        controls={"model-free":model_free,"preset":args.preset,"motion":args.motion,"grade":args.grade,"font":args.font,
+                  "language":args.language or "auto","pace":args.pace,"remove":", ".join(args.remove),
                   "fix":", ".join(args.fix),"no-broll":args.no_broll,"no-titles":args.no_titles,
                   "tight":args.tight,"best":args.best}
-        report=dict(source=take.name,style=style,timeline=plan,story=story,speech_backend="Faster Whisper small, INT8",
+        backend=("SRT" if transcript["segments"] else "Off") if model_free else "Faster Whisper small, INT8"
+        report=dict(source=take.name,style=style,timeline=plan,story=story,speech_backend=backend,
             recipe=dict(controls=controls,base_type=base_type,refs=[str(p.resolve()) for p in args.ref or []],
                         speaker=args.speaker,take=str(take),signature=source,start=args.start,seconds=args.seconds,window=window,
                         broll=str(args.broll.resolve()),music=str(music) if music else None,
@@ -146,10 +170,31 @@ def process(args,work,report,refs,cuts,fixes,meter):
             removed_source_seconds=[[round(x+args.start,3),round(y+args.start,3),why] for x,y,why in changes],
             review_source_seconds=[[round(x+args.start,2),why] for x,why in review],
             caption_fixes=fixes,original_transcript=transcript["text"])
+    if model_free:
+        plan["model_free"]=True
+        plan["titles"]=[]
+        report["recipe"].setdefault("controls",{})["model-free"]=True
     validate(plan,style,audio,args.broll)
+    plan["interpolate"]=args.interpolate or plan.get("interpolate",False)
+    plan["ramp"]=args.ramp or plan.get("ramp",False)
+    render_clock.configure(plan,video,args.fps,args.width,args.preview,args.precise_preview)
+    report["output_seconds"]=round(render_clock.shifted(plan,plan["frames"])/tl.FPS,5)
     speaker=report["recipe"].get("speaker","")
     art.arrange_graphics(plan,speaker)
     report["graphics_notes"]=[]
+    if model_free:
+        report["graphics_notes"].append("Center crop with a fixed text exclusion zone. Use Frames to protect additional areas.")
+        if not plan["captions"]:
+            report["graphics_notes"].append(f"For captions, add {take.stem}.srt beside the video and rebuild the plan.")
+        elif report.get("speech_backend")=="SRT":
+            report["graphics_notes"].append("Word timing is estimated within subtitle cues. Review before exporting.")
+    if 0 < plan["source_fps"] < float(Fraction(plan["render_rate"]))-.15:
+        if plan["interpolate"]:
+            report["graphics_notes"].append("Motion interpolation enabled. Check for artifacts around moving hands.")
+        else:
+            report["graphics_notes"].append("Export rate exceeds the recording. Camera frames repeat while effects run at export FPS.")
+    if plan["render_size"][0]>1080:
+        report["graphics_notes"].append("High-resolution output uses a 1080p composition scaled at export.")
     if speaker and not plan.get("lower_third"):
         report["graphics_notes"].append("No clear reading window for the speaker name. Shorten an opening insert or hide titles.")
     if any(t["frame"]==t["end"] for t in plan["titles"]):
@@ -162,33 +207,53 @@ def process(args,work,report,refs,cuts,fixes,meter):
         groups=[c["words"] for c in plan["captions"]]
         tl.audio_edit(work/"edit.wav",audio,plan["spans"])
         short_sound.mix(ROOT,work,plan,music,args.music_db,not args.no_clean,args.sfx)
-        short_type.captions(work,groups,style,duration,plan["captions"],plan.get("lower_third"))
+        render_clock.trim_audio(plan,work/"mix.wav")
+        tiles=short_type.captions(work,groups,style,duration,plan["captions"],plan.get("lower_third"),plan)
         titles=short_type.title_masks(work,style,plan["titles"])
-        encoder=quality.encoder(args.cpu)
-        for attempt in ([encoder,"cpu"] if encoder=="nvenc" else ["cpu"]):
+        attempt=quality.encoder(args.cpu)
+        repaired=False
+        while True:
             fx=director_fx.Effects(plan,args.broll,style,observations)
             print("Rendering with",attempt,flush=True)
             try:
-                stats=short_visuals.frames(work,take,args.start,dims,titles,style,plan,fx,attempt,args.preview)
+                stats=short_visuals.frames(work,take,args.start,dims,titles,style,plan,fx,attempt,args.preview,tiles)
+                corrections=stats.pop("corrections")
+                # One bounded correction pass. Reuse anchors for later previews and exports.
+                if corrections and not repaired:
+                    plan.setdefault("caption_anchors",{}).update(corrections)
+                    print("Stabilizing caption placement across the shot",flush=True)
+                    repaired=True
+                    continue
+                stats["layout_retries"]=int(repaired)
                 break
             except (BrokenPipeError,short_visuals.EncodingError):
                 if attempt=="cpu":
                     raise SystemExit("Software encoding failed. Check disk space and FFmpeg.")
+                attempt="cpu"
                 print("Hardware encoder stopped. Retrying with software encoding.",flush=True)
         target=work/"short.mp4"
         stats.update(quality.verify(target,plan,args.preview))
         if stats["detected_faces"]<.65*stats["face_checks"]:
             stats["issues"].append("Face unavailable at several checks. Review the crop.")
+        if stats["unplaced_frames"]:
+            stats["issues"].append(f"Text hidden on {stats['unplaced_frames']} frames with no safe space. Review the crop.")
+        if stats["tracking_fallback_frames"]>stats["frames"]*.25:
+            stats["issues"].append("Limited face visibility. Check the fallback text placement.")
+        if stats["unstable_captions"]:
+            stats["issues"].append("Caption moved during a phrase. Check placement in Frames.")
         if stats["mask_misses"]:
             stats["issues"].append("Some masked titles were suppressed for readability.")
         if plan["cutaways"] and not stats["cutaway_frames"]:
             stats["issues"].append("B-roll could not be decoded.")
-        stats["cover_frame"]=quality.cover_frame(plan,observations)
+        stats["cover_frame"]=max(0,min(report["output_seconds"]*30-2,
+            render_clock.shifted(plan,quality.cover_frame(plan,observations))))
         outputs[".cover.jpg"]=quality.cover(work,stats["cover_frame"])
         report["checks"]=stats
-        sheet=quality.contact(work,duration/30)
-        outputs.update({".mp4":target,".srt":work/"short.srt",".review.jpg":sheet})
-        print(f"Checked {duration/30:.2f}s. Review flags: {len(stats['issues'])+len(report['review_source_seconds'])}.",flush=True)
+        sheet=work/"review.jpg"
+        outputs.update({".mp4":target,".review.jpg":sheet})
+        if (work/"short.srt").stat().st_size:
+            outputs[".srt"]=work/"short.srt"
+        print(f"Checked {report['output_seconds']:.2f}s. Review flags: {len(stats['issues'])+len(report['review_source_seconds'])}.",flush=True)
     else:
         report.pop("checks",None)
     report["performance"]=meter.results()

@@ -9,12 +9,17 @@ package.json
 package-lock.json
 requirements.txt
 reel.html
+render_clock.py
+safe_type.py
+frame_review.py
 art_direction.py
+creative.py
 decisions.py
 director_fx.py
 editing_guide.py
 engine.py
 local_analysis.py
+manual_media.py
 quality.py
 reference_library.py
 reference_style.py
@@ -28,6 +33,8 @@ studio_pipeline.py
 vision_setup.py
 test_art_direction.py
 test_reference_library.py
+test_render_clock.py
+test_performance.py
 test_short.py
 test_studio.py
 samples/cutaways/reel-film.png

@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 ROOT=Path(__file__).resolve().parent
 SAVED="Studio edits"
-FIELDS=("shot","words","font","typeface","caption_y","accent","transition","punch","title_interval","look")
+FIELDS=("shot","words","font","typeface","caption_y","accent","transition","punch","title_interval","look","grade_name","caption_motion")
 ROLES={"Pacing":("shot","title_interval"),"Captions":("words","font","typeface","caption_y"),
        "Motion":("transition","punch"),"Color":("accent",),"Sound":()}
 
@@ -34,12 +34,13 @@ def template(report):
     selected=style["measurements"]
     color=style.get("color_reference",selected[0])
     sound=style.get("sound_reference",selected[0])
-    profile=dict(seconds=timeline["frames"]/30,shot=out["shot"],caption_y=out["caption_y"],
+    from render_clock import shifted
+    profile=dict(seconds=shifted(timeline,timeline["frames"])/30,shot=out["shot"],caption_y=out["caption_y"],
                  text_height=out["font"]/2350,caption_samples=len(timeline["captions"]),
                  motion=median(p["motion"] for p in selected),accent=out["accent"],
                  zoom=out["punch"],slide=.09 if out["transition"]=="whip" else 0,
                  density=5 if out["typeface"]=="Impact" else 3,
-                 cuts=[round(x["frame"]/30,3) for x in timeline["events"]],
+                 cuts=[round(shifted(timeline,x["frame"])/30,3) for x in timeline["events"]],
                  light=color.get("light",120),contrast=color.get("contrast",52),
                  bgr=color.get("bgr",[120]*3),cut_on_sound=sound.get("cut_on_sound",0),
                  onset_rate=sound.get("onset_rate",0))
@@ -53,7 +54,8 @@ def archive(video,report_path,folder):
     """Publish a pair together. A crash cannot leave a partially copied MP4 as a candidate."""
     report=json.loads(report_path.read_text(encoding="utf8"))
     qa=report.get("checks",{})
-    if not qa.get("full_decode") or qa.get("video")!=[1080,1920]:
+    from render_clock import SIZES
+    if not qa.get("full_decode") or qa.get("video") not in [[w,w*16//9] for w in SIZES]:
         return None
     folder.mkdir(parents=True,exist_ok=True)
     fingerprint=digest(video)
@@ -121,7 +123,7 @@ def candidates(paths,take,cache=None):
             if original:
                 profile=original["measurements"][0]
             else:
-                saved=cache/(identity+".v1.json")
+                saved=cache/(identity+".v2.json")
                 if saved.exists():
                     profile=json.loads(saved.read_text(encoding="utf8"))
                 else:
@@ -146,13 +148,13 @@ def candidates(paths,take,cache=None):
 
 def select(items,words,seconds,observations):
     """Score each role against this take, and avoid one previous edit crowding out all originals."""
-    speed=len(words)/max(1,seconds)
+    speed=len(words)/max(1,seconds) if words else 2.4
     target=max(1.25,min(4.1,6.3/max(speed,1)))
     light=median(s["light"] for s in observations)
     contrast=median(s["contrast"] for s in observations)
     hands=[p[1] for s in observations for p in s.get("hands",[])]
     face=median(s.get("face_bottom",.43) for s in observations)
-    length=median(len(w["word"].strip()) for w in words)
+    length=median(len(w["word"].strip()) for w in words) if words else 5
     scores=[]
     for p,settings,_ in items:
         lane=settings["caption_y"]
@@ -193,7 +195,8 @@ def select(items,words,seconds,observations):
         p,s,_=items[i]
         rank=1+sum(other[role]>scores[i][role] for other in scores)
         if role=="Pacing":
-            why=(f"At {speed:.1f} words/s, the target was {target:.1f}s per shot. "
+            basis=f"At {speed:.1f} words/s" if words else "Using a default pace without subtitles"
+            why=(f"{basis}, the target was {target:.1f}s per shot. "
                  f"This clip ranked first at {s['shot']:.1f}s per shot. Detected cuts: {len(p['cuts'])}.")
         elif role=="Captions":
             lane=s["caption_y"]
@@ -203,7 +206,7 @@ def select(items,words,seconds,observations):
                  + f"{s['words']} words per group. "
                  + (f"{overlap} of {len(hands)} hand positions near the initial line." if hands else "No hand points detected."))
         elif role=="Motion":
-            why=(f"Compared movement and shot rhythm with your speech speed. "
+            why=(f"Compared movement and shot rhythm with the target pace. "
                  f"Suggested effect: {s['transition']}, with up to {s['punch']:.0%} extra zoom.")
         elif role=="Color":
             why=(f"Brightness {p.get('light',120):.0f} vs {light:.0f} in your take, "
@@ -217,8 +220,12 @@ def select(items,words,seconds,observations):
         assignments[role]=dict(reference=p["reference"],fit=round(scores[i][role],3),
                                rank=rank,reused=reused,why=why)
         result.update({k:s[k] for k in fields})
-        if role=="Captions" and "look" in s:
-            result["look"]=s["look"]
+        if role=="Captions":
+            for name in ("look","caption_motion"):
+                if name in s:
+                    result[name]=s[name]
+        if role=="Color" and "grade_name" in s:
+            result["grade_name"]=s["grade_name"]
         if role in ("Color","Sound"):
             result[role.lower()+"_reference"]=p
     result["measurements"]=[items[i][0] for i in sorted(selected)]

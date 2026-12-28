@@ -4,6 +4,29 @@
 
 The audit followed the Windows launchers and desktop editor through media selection, speech and camera analysis, reference scoring, timeline construction, audio mixing, portrait rendering, export checks and template reuse. It also covered the separate Hyperframes narration workflow, local model setup, dependencies, guides and tests. The desktop studio, narration commands and standalone subtitles share one local speech backend. Edge TTS remains optional for generated voices.
 
+## Laptop performance checks
+
+On the RTX 3050 laptop, a saved Auto Mix plan rendered a 4.23-second practice reel with 508 frames at 1080 × 1920 and 120 fps. The 50 fps stock footage includes held frames, captions, a masked headline, a transition and grading. NVENC used the same preset and quality settings throughout. Fast Anything 4.0.1 measured three runs per version with cached analysis and Python profiling enabled. The timing includes local output checks. It excludes first-time speech transcription and reference analysis.
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Median elapsed time | 27.28 s | 18.46 s |
+| Observed range | 26.81–27.56 s | 16.63–19.06 s |
+| Median CPU time across processes | 56.39 s | 50.84 s |
+| Median peak committed memory across processes | 1,303 MiB | 1,329 MiB |
+
+The baseline and revised MP4, SRT, cover and contact sheet were byte-identical. Equivalent file and quality checks also passed for a 30 fps preview, a 720p CPU export with frame cuts, a B-roll insert and transitions, and a native 120 fps CPU preview with one removed frame. Three references gave identical measurements in a separate single comparison (4.85 s before and 3.33 s after). The profiler could not attribute GPU time or VRAM across child processes. Results depend on footage, heat, power mode, available memory and background load.
+
+The renderer reads one frame ahead, overlaps writing the previous frame, skips long discarded ranges in the FFmpeg pipe and alternates two color buffers. Title compositing reuses unchanged shapes and masks. Reference analysis shares one video decode between style sampling and scene detection. A single output decode checks the complete export and builds the review sheet. The frame viewer retains at most 16 display-sized images. No profiler or new model is required at runtime.
+
+## Portrait editing update
+
+Saved automatic decisions remain in 30 ticks per second for compatibility. The renderer independently schedules source and output frames at a rational rate, rounds cumulative edit boundaries and trims the mixed waveform at sample precision for frame edits. At 120 fps one frame is 400 audio samples at 48 kHz. The SRT retains the phrase text when a cut spans part of a phrase.
+
+Caption highlights are rendered into transparent tiles using local libass font shaping. The compositor measures their actual pixel bounds, checks the current portrait frame, protects faces tracked with MediaPipe and sparse optical flow and treats hand positions as soft constraints. When needed, one additional pass tries to keep a moving caption in a single safe area. The report records fallback frames, positions, suppressed text and layout retries. A detector miss or an incorrect detection can still change placement. Fixed protected areas apply to foreground text and callouts.
+
+The content chooser uses speech keywords and editing rules. It can miss the subject or suggest an unsuitable profile. Style favorites store motion and grade choices. Reference measurements include text position changes. The optional interpolation filter runs before compositing. Higher output resolutions use a scaled 1080-wide composition. The 540-wide proxy is for review.
+
 ## Speech and cleanup checks
 
 - Reels Studio uses the multilingual Faster Whisper small model in CPU INT8 mode for Auto Mix, standalone subtitles and narration timing. Run `.\engine.cmd doctor` offline to check the local model. Setup can download it with `.\engine.cmd doctor --download-speech`.

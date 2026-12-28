@@ -1,9 +1,10 @@
-"""Make the edit explainable. All decisions use frames at 30 fps unless labelled seconds."""
+"""Make the edit explainable. Speech plan positions use 30 ticks per second."""
 import json
 import re
 from difflib import SequenceMatcher
 from pathlib import Path
 
+import creative
 import numpy as np
 
 from short_timeline import FPS, key, phrases, plan, speech_words
@@ -66,6 +67,12 @@ def editorial(audio, transcript, observations, seconds, manual, keep, best, tigh
                 # Preserve the better first take. Don't also drop it in the restart detector.
                 cuts.append((right["start"],right["end"],"lower-quality repeated take"))
                 reasons.append("Second identical take was less clear on camera.")
+    # Flag unfinished restarts without automatically deleting new details or negations.
+    for left,right in zip(sections,sections[1:]):
+        first,second=left["text"].casefold().split(),right["text"].casefold().split()
+        if (2<=len(first)<len(second) and first[:2]==second[:2]
+                and right["start"]-left["end"]<3 and not left["text"].endswith((".","!","?"))):
+            flags.append([left["start"],"Possible unfinished start. Compare the next sentence."])
     for s in sections:
         if s["quality"]<.32:
             flags.append([s["start"],"Check focus, framing or gaze. Consider a cutaway."])
@@ -88,7 +95,7 @@ def editorial(audio, transcript, observations, seconds, manual, keep, best, tigh
     spans,words,changes,review = plan(audio,transcript,seconds,cuts,keep)
     # Keep contextual advice separate from automatic changes.
     endtext = "".join(w["word"] for w in words[-14:])
-    if not tokens(endtext)&CTA:
+    if words and not tokens(endtext)&CTA:
         reasons.append("Consider ending on a specific takeaway or a short invitation.")
     review.extend(flags)
     return spans,words,changes,review,dict(hook_options=hooks[:3],notes=reasons)
@@ -103,7 +110,7 @@ def preferences(style,pace):
         for k in ("shot","punch","title_interval","words","caption_y","font"):
             value = float(np.average([s[k] for s in likes],weights=range(1,len(likes)+1)))
             style[k] = round(value) if k in ("font","words") else round(value,3)
-        for k in ("accent","transition","typeface","look"):
+        for k in ("accent","transition","typeface","look","caption_motion","grade_name"):
             if k in likes[-1]:
                 style[k]=likes[-1][k]
     else:
@@ -118,7 +125,7 @@ def favorite(report):
     path = PREFS/"favorites.json"
     likes = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
     likes.append({k:v for k,v in data["style"].items() if k in (
-        "shot","punch","title_interval","words","caption_y","font","transition","accent","typeface","look")})
+        "shot","punch","title_interval","words","caption_y","font","transition","accent","typeface","look","caption_motion","grade_name")})
     PREFS.mkdir(exist_ok=True)
     path.write_text(json.dumps(likes[-12:],indent=2),encoding="utf-8")
 
@@ -159,7 +166,10 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
         candidates = [w["word"].strip().strip(",.!?;:।") for w in g]
         candidates = [w for w in candidates if 3<=len(w)<=14 and w.casefold() not in COMMON]
         percent = re.search(r"(?<!\d)(100|[1-9]?\d)\s*%",text)
-        if graphics and not percent and total-t>=18 and candidates and (not callouts or t-callouts[-1]["frame"]>=30) and (not headings or t-headings[-1]["frame"]>=style["title_interval"]*FPS):
+        fact=creative.cue(text)
+        if graphics and fact and total-t>=22 and (not callouts or t-callouts[-1]["frame"]>=50):
+            callouts.append(dict(frame=t,percent=None,anchor=[.78,.43],fact=fact))
+        elif graphics and not percent and total-t>=18 and candidates and (not callouts or t-callouts[-1]["frame"]>=30) and (not headings or t-headings[-1]["frame"]>=style["title_interval"]*FPS):
             headings.append(dict(frame=0 if t<=8 else t,caption_frame=t,word=max(candidates,key=len).upper(),
                                  reason="opening keyword" if not headings else "new thought"))
         elif graphics and total-t>=22 and (not callouts or t-callouts[-1]["frame"]>105):
@@ -181,6 +191,13 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
         events.append(dict(frame=center,kind=kind,reason="join" if anchor is not None else
                            ("musical accent" if center in music_beats else "phrase emphasis")))
         last=center
+    if not groups:
+        # Give uncaptioned recordings the reference rhythm without guessing speech.
+        for at in range(interval,total-8,interval):
+            beat=min(music_beats,key=lambda m:abs(m-at),default=at)
+            t=beat if abs(beat-at)<=4 else at
+            if 8<t<total-8 and all(abs(t-j)>max(16,.65*interval) for j in joins):
+                events.append(dict(frame=t,kind="push",reason="reference pace"))
     for j in joins:
         if 8<j<total-8 and all(abs(e["frame"]-j)>max(16,.65*interval) for e in events):
             events.append(dict(frame=j,kind="match",reason="preserve natural jump"))

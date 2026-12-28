@@ -1,0 +1,211 @@
+"""Local, per-frame caption layout in final portrait coordinates."""
+import subprocess
+import cv2
+import numpy as np
+
+
+def overlap(a,b):
+    return a[0]<b[2] and b[0]<a[2] and a[1]<b[3] and b[1]<a[3]
+
+
+def place(width,height,preferred,blocked,hands=(),previous=None):
+    """Prefer the same position across a phrase. Faces are hard exclusions."""
+    target=round(preferred*1920)
+    for scale in (1,.88,.76,.65):
+        w,h=round(width*scale),round(height*scale)
+        if w>858 or h>460:
+            continue
+        lo,hi=245+h//2,1500-(h+1)//2
+        def box(x,y,w=w,h=h):
+            left,top=x-w//2,y-h//2
+            return left,top,left+w,top+h
+        if previous is not None:
+            rect=box(*previous)
+            if (rect[0]>=68 and rect[2]<=926 and lo<=previous[1]<=hi
+                    and not any(overlap(rect,b) for b in blocked)):
+                return rect
+        rows=[min(hi,max(lo,target)),hi,lo,1320,1140,960,760,540]
+        for _,top,_,bottom in blocked:
+            rows.extend([top-(h+1)//2-12,bottom+h//2+12])
+        best=None
+        for y in rows:
+            if not lo<=y<=hi:
+                continue
+            for x in (497,68+w//2,926-(w+1)//2):
+                rect=box(x,y)
+                if any(overlap(rect,b) for b in blocked):
+                    continue
+                cost=abs(y-target)+abs(x-497)*.6+sum(275 for b in hands if overlap(b,rect))
+                if best is None or cost<best[0]:
+                    best=cost,rect
+        if best:
+            return best[1]
+
+
+class FaceTrack:
+    """Track all visible faces on the composed frame, re-detect after cuts and tracking loss."""
+    def __init__(self,detect):
+        self.detect=detect
+        self.gray=None
+        self.boxes=[]
+        self.last=-100
+        self.missing=0
+        self.lost=0
+        self.detections=0
+
+    def update(self,frame,t,jump):
+        small=cv2.resize(frame,(270,480),interpolation=cv2.INTER_LINEAR)
+        gray=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
+        reset=jump or self.gray is None or cv2.absdiff(gray,self.gray).mean()>27
+        if reset:
+            self.boxes=[]
+        refresh=reset or t-self.last>=3
+        if self.boxes and not refresh:
+            seeds=np.array([[(a+(c-a)*x,b+(d-b)*y) for x in (.25,.5,.75) for y in (.3,.65)]
+                            for a,b,c,d in self.boxes],np.float32).reshape(-1,2)
+            dst,ok,err=cv2.calcOpticalFlowPyrLK(self.gray,gray,seeds,None,winSize=(15,15),maxLevel=2)
+            for i,box in enumerate(self.boxes):
+                sl=slice(6*i,6*i+6)
+                good=((ok[sl]>0)&(err[sl]<22)).ravel()
+                if good.sum()<3:
+                    refresh=True
+                    continue
+                dx,dy=np.median((dst[sl]-seeds[sl])[good],axis=0)
+                self.boxes[i]=tuple(v+float(delta) for v,delta in zip(box,(dx,dy,dx,dy)))
+        if refresh:
+            self.last=t
+            self.detections+=1
+            boxes=self.detect(small)
+            if boxes:
+                self.boxes=boxes
+                self.lost=0
+            elif self.lost>=2:
+                self.boxes=[]
+            else:
+                self.lost+=1
+        self.gray=gray
+        if not self.boxes:
+            self.missing+=1
+            return [(198,304,882,1040)]
+        return [(int(4*a-48),int(4*b-76),int(4*c+48),int(4*d+74)) for a,b,c,d in self.boxes]
+
+
+def read_tile(pipe):
+    data=pipe.read(1080*420*4)
+    if len(data)!=1080*420*4:
+        raise SystemExit("Caption rendering failed. Check FFmpeg and local fonts.")
+    tile=np.frombuffer(data,np.uint8).reshape(420,1080,4)
+    x,y,w,h=cv2.boundingRect(tile[:,:,3].copy())
+    if not w or not h or x==0 or y==0 or x+w>=1080 or y+h>=420:
+        raise SystemExit("Text does not fit. Split the caption or shorten the speaker name.")
+    return tile[y:y+h,x:x+w].copy()
+
+
+def draw(frame,tile,box,scale=1,opacity=1):
+    x,y,r,b=box
+    w,h=max(1,round((r-x)*scale)),max(1,round((b-y)*scale))
+    if (w,h)!=(tile.shape[1],tile.shape[0]):
+        tile=cv2.resize(tile,(w,h),interpolation=cv2.INTER_AREA)
+    x+=(r-x-w)//2
+    y+=(b-y-h)//2
+    roi=frame[y:y+h,x:x+w]
+    # The FFmpeg transparent black canvas supplies premultiplied BGRA.
+    alpha=tile[:,:,3:4].astype(np.float32)*(opacity/255)
+    roi[:]=np.minimum(255,roi*(1-alpha)+tile[:,:,:3]*np.float32(opacity))
+
+
+class Captions:
+    def __init__(self,stack,work,tiles,plan,style):
+        cmd=["ffmpeg","-nostdin","-v","error","-filter_threads","1","-f","lavfi","-i",
+             "color=black@0:s=1080x420:r=1,format=bgra","-vf","ass=words.ass:alpha=1",
+             "-frames:v",str(len(tiles)),"-pix_fmt","bgra","-f","rawvideo","pipe:1"]
+        if tiles:
+            proc=stack.enter_context(subprocess.Popen(cmd,cwd=work,stdout=subprocess.PIPE))
+            self.pipe=proc.stdout
+            stack.callback(self.pipe.close)
+        self.speaker=plan.get("lower_third")
+        self.name=read_tile(self.pipe) if self.speaker else None
+        self.name_center=None
+        self.tiles=tiles
+        self.index=int(bool(self.speaker))-1
+        self.history={}
+        self.preferred=plan.get("caption_anchors",{})
+        self.group=None
+        self.coords=None
+        self.adjustments=[]
+        self.unstable=set()
+        self.hidden=0
+        self.checked=0
+        self.look=style["look"]
+        self.motion=style.get("caption_motion","auto")
+
+    def corrections(self):
+        """Find a single stable position over all sampled obstacles for moving cues."""
+        from collections import Counter
+        changed={}
+        counts=Counter(row["caption"] for row in self.adjustments)
+        for group,count in counts.items():
+            if count<2:
+                continue
+            info=self.history[group]
+            rect=place(info["w"],info["h"],info["target"],list(info["blocks"]))
+            if rect and rect[2]-rect[0]>=info["w"]-1:
+                anchor=[(rect[0]+rect[2])//2,(rect[1]+rect[3])//2]
+                if self.preferred.get(str(group))!=anchor:
+                    changed[str(group)]=anchor
+        return changed
+
+    def paint(self,frame,t,faces,hands,occupied,index):
+        self.checked+=1
+        blocked=faces+occupied
+        while self.index+1<len(self.tiles) and t>=self.tiles[self.index+1][0]:
+            self.index+=1
+            self.tile=read_tile(self.pipe)
+        if self.index>=0 and self.tiles[self.index] and t<self.tiles[self.index][1]:
+            _,_,target,group,start,end=self.tiles[self.index]
+            if group!=self.group:
+                self.coords=self.preferred.get(str(group))
+                self.group=group
+            tile=self.tile
+            h,w=tile.shape[:2]
+            info=self.history.setdefault(group,dict(w=0,h=0,target=target,blocks=set()))
+            info["w"]=max(w,info["w"])
+            info["h"]=max(h,info["h"])
+            # Quantize outwards so a proposed stable position is conservative.
+            for l,top,r,b in blocked:
+                info["blocks"].add((l//32*32,top//32*32,(r+31)//32*32,(b+31)//32*32))
+            rect=place(w,h,target,blocked,hands,self.coords)
+            if rect:
+                x,y,r,b=rect
+                center=((x+r)//2,(y+b)//2)
+                if center!=self.coords:
+                    if self.coords and max(abs(x-y) for x,y in zip(center,self.coords))>120:
+                        self.unstable.add(group)
+                    self.adjustments.append(dict(frame=index,caption=group,box=list(rect)))
+                self.coords=center
+                phase=min(1,(t-start+1)/5)
+                motion=self.motion if self.motion!="auto" else {"impact":"pop","editorial":"fade"}.get(self.look,"steady")
+                ease=(1-phase)**2
+                scale={"focus":1-.12*ease,"bounce":1-.18*abs(np.cos(5*phase))*ease,
+                       "lift":1-.05*ease,"slide":1-.08*ease,"drift":1-.035*(end-t)/max(1,end-start),
+                       "pop":1-.14*(1-phase)**3}.get(motion,1)
+                if motion in ("slide","lift"):
+                    # Keep the animated entrance inside the checked rectangle.
+                    dx=int((r-x)*(1-scale)) if motion=="slide" else 0
+                    dy=int((b-y)*(1-scale)) if motion=="lift" else 0
+                    rect=(x+dx,y+dy,r,b)
+                opacity=min(1,.65+phase*.6,.68+(end-t)*.22) if motion in ("fade","lift","slide","focus") else 1
+                draw(frame,tile,rect,scale,opacity)
+                blocked.append(rect)
+            else:
+                self.hidden+=1
+        if self.speaker and self.speaker["frame"]<=t<self.speaker["end"]:
+            h,w=self.name.shape[:2]
+            anchor=self.name_center or (68+w//2,1500-(h+1)//2)
+            box=place(w,h,.73,blocked,hands,anchor)
+            if box:
+                self.name_center=((box[0]+box[2])//2,(box[1]+box[3])//2)
+                alpha=min(1,(t-self.speaker["frame"]+1)/4,(self.speaker["end"]-t)/4)
+                draw(frame,self.name,box,opacity=alpha)
+            else:
+                self.hidden+=1
