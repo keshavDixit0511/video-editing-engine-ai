@@ -178,10 +178,22 @@ class Captions:
         self.speaker=plan.get("lower_third")
         self.name=read_tile(self.pipe,self.width) if self.speaker else None
         self.name_center=None
-        from render_clock import presentation_frame
+        from render_clock import presentation_frame,caption_ranges
         self.platform=plan.get("platform","auto")
         self.tiles=tiles
-        self.ranges=[(presentation_frame(plan,row[0]),presentation_frame(plan,row[1])) if row else None for row in tiles]
+        ranges=caption_ranges(plan)
+        self.ranges=[]
+        for j,row in enumerate(tiles):
+            if not row:
+                self.ranges.append(None)
+                continue
+            group=row[3]
+            start,end=ranges[group]
+            same=j and tiles[j-1] and tiles[j-1][3]==group
+            first=self.ranges[-1][1] if same else start
+            more=j+1<len(tiles) and tiles[j+1][3]==group
+            last=min(end,max(first,presentation_frame(plan,row[1]))) if more else end
+            self.ranges.append((first,last))
         self.index=int(bool(self.speaker))-1
         self.history={}
         self.preferred=plan.get("caption_anchors",{})
@@ -244,12 +256,20 @@ class Captions:
                         self.unstable.add(group)
                     self.adjustments.append(dict(frame=index,caption=group,box=list(rect)))
                 self.coords=center
+                t=max(start,min(t,end))
                 phase=min(1,(t-start+1)/5)
                 motion=self.motion if self.motion!="auto" else {"impact":"pop","editorial":"fade"}.get(self.look,"steady")
                 ease=(1-phase)**2
                 scale={"focus":1-.12*ease,"bounce":1-.18*abs(np.cos(5*phase))*ease,
                        "lift":1-.05*ease,"slide":1-.08*ease,"drift":1-.035*(end-t)/max(1,end-start),
                        "pop":1-.14*(1-phase)**3}.get(motion,1)
+                if motion=="spring":
+                    # Overshoot inside the safe rectangle, then settle at 96%.
+                    scale=.96-.24*np.exp(-4*phase)*np.cos(7*phase)
+                if motion=="reveal":
+                    visible=max(1,round(tile.shape[1]*min(1,phase*1.5)))
+                    tile=tile.copy()
+                    tile[:,visible:]=0
                 if motion=="pulse":
                     scale=.94+.06*np.sin(np.pi*phase)
                 elif motion=="settle":

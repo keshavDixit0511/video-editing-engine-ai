@@ -13,7 +13,7 @@ FIELDS=(
     "focus current previous last_probe seen probes mask_frames misses hairline hide mask mask_input",
     "gray boxes last missing lost detections",
     "gray box failures",
-    "name_center group coords adjustments hidden unstable checked history coverage",
+    "name_center group coords adjustments hidden unstable checked history coverage samples",
     "count hidden_cards",
     "gray offset last angle",
 )
@@ -77,6 +77,9 @@ class Segments:
         files.extend(sorted(Path(__file__).parent.glob("*.py")))
         stamps=[(str(p),p.stat().st_size,p.stat().st_mtime_ns) for p in files if p.exists()]
         key=json.dumps([stamps,start,plan,style,encoder,fx.samples],sort_keys=True,default=str).encode()
+        self.cache=work.parent/"last-segments"
+        self.plan=plan
+        self.inputs=(stamps,start,style,encoder,fx.samples)
         self.root=work.parent/"checkpoints"/hashlib.sha256(key).hexdigest()
         self.root.mkdir(parents=True,exist_ok=True)
         self.step=max(1,round(8*self.rate))
@@ -102,9 +105,62 @@ class Segments:
         except OSError:
             raise SystemExit("This plan is already rendering. Wait for the other export to finish.") from None
 
+    def prefix(self,end):
+        """Only disregard later text and graphic changes, never a retime or a source change."""
+        plan=self.plan
+        tick=self.rows[end-1][1]+30
+        view=dict(plan)
+        for name in ("captions","callouts"):
+            view[name]=[c if c["frame"]<=tick else [c["frame"],c.get("end")] for c in plan.get(name,[])]
+        payload=json.dumps([self.inputs,view,self.cuts,end],sort_keys=True,default=str).encode()
+        return hashlib.sha256(payload).hexdigest()
+
+    def reuse(self,end):
+        clip,state,proof=self.names(end)
+        if proof.exists():
+            return
+        try:
+            paths=[self.cache/p.name for p in (clip,state,proof)]
+            key,hashes=json.loads(paths[2].read_text("utf8"))
+            if key!=self.prefix(end):
+                return
+            import shutil
+            for source,target in zip(paths,(clip,state)):
+                shutil.copyfile(source,target)
+            if hashes==[digest(clip),digest(state)]:
+                atomic(proof,json.dumps(hashes).encode())
+        except (OSError,TypeError,ValueError):
+            return
+
+    def retain(self):
+        """Bound the local video prefix cache. Missing or invalid entries cause a full render."""
+        import shutil
+        try:
+            self.cache.mkdir(exist_ok=True)
+            if shutil.disk_usage(self.cache).free<2**30:
+                return
+            size=0
+            active=set()
+            for end in self.cuts[:-1]:
+                clip,state,proof=self.names(end)
+                size+=clip.stat().st_size+state.stat().st_size
+                if size>256*2**20:
+                    break
+                hashes=json.loads(proof.read_text("utf8"))
+                for p in (clip,state):
+                    shutil.copyfile(p,self.cache/p.name)
+                atomic(self.cache/proof.name,json.dumps([self.prefix(end),hashes]).encode())
+                active.update(p.name for p in (clip,state,proof))
+            for p in self.cache.glob("segment-*.*"):
+                if p.name not in active and p.suffix in (".mp4",".json",".npz") and p.stem[8:].isdigit():
+                    p.unlink(missing_ok=True)
+        except (OSError,ValueError):
+            return
+
     def bind(self,objects):
         self.objects=objects
         for end in self.cuts[:-1]:
+            self.reuse(end)
             clip,state,proof=self.names(end)
             try:
                 if json.loads(proof.read_text())!=[digest(clip),digest(state)]:
@@ -172,7 +228,7 @@ class Segments:
 def picture_key(plan,style,take,start,folder,observations,encoder):
     """Include picture dependencies, exclude independent sound controls."""
     visual={k:v for k,v in plan.items() if k not in {"channels","base_volume","audio_notes","track_notes",
-            "allow_silence","normalization","hum_hz","tracks","music_offset","template_slots","waveform"}}
+            "allow_silence","normalization","hum_hz","cleanup_frames","tracks","music_offset","template_slots","waveform"}}
     visual["tracks"]=[lane for lane in plan.get("tracks",[]) if lane["kind"]=="Video" and not lane.get("off")]
     files=[Path(take),Path(__file__).parent/"Brand assets"/"logo.png"]
     files.extend(folder/s["asset"] for s in plan["cutaways"])

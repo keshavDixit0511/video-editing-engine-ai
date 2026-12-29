@@ -1,5 +1,6 @@
 """Local Reels Studio commands. Run with engine.cmd."""
 import argparse
+import json
 import html
 import math
 import os
@@ -182,6 +183,13 @@ def main():
         work = Path(tmp)
         if args.task == "edit":
             files = short_edit.edit(args, work)
+            if args.plan_only and os.environ.get("REELS_COMPARE"):
+                from timeline_tools import edit_signature
+                key=edit_signature(json.loads(files[".edit.json"].read_text("utf8")))
+                prior=json.loads(os.environ["REELS_COMPARE"]).get(key)
+                if prior:
+                    print("Same edit as "+prior)
+                    return
         elif args.task == "transcribe":
             if not args.media.is_file():
                 cli.error("Media file not found.")

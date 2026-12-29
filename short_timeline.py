@@ -103,9 +103,19 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
     edges = np.flatnonzero(np.diff(np.r_[False, quiet, False])).reshape(-1, 2)
     for a, b in edges:
         if a == 0:
-            remove(0, b-4, "opening silence")
+            stop=b-4
+            for w in reversed(words):
+                left,right=math.floor(w["start"]*FPS),math.ceil(w["end"]*FPS)
+                if left<stop<right and right-left<=FPS:
+                    stop=left
+            remove(0, stop, "opening silence")
         elif b == n:
-            remove(a+7, n, "closing silence")
+            start=a+7
+            for w in words:
+                left,right=math.floor(w["start"]*FPS),math.ceil(w["end"]*FPS)
+                if left<start<right and right-left<=FPS:
+                    start=right
+            remove(start, n, "closing silence")
         elif b-a >= 23:
             if any(w["start"]*FPS < b-5 and w["end"]*FPS > a+5
                    and w.get("probability", 1) > .65 for w in words):
@@ -182,8 +192,9 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
                 raise SystemExit("Increase the duration to avoid splitting overlapping words.")
         remove(stop, n, "duration limit")
     spans = np.flatnonzero(np.diff(np.r_[False, keep, False])).reshape(-1,2).tolist()
+    manual_edges={round(t*FPS) for start,end,*why in manual if not why or why[0]=="manual" for t in (start,end)}
     for a,b in spans:
-        if b-a < 3:
+        if b-a < 3 and a not in manual_edges and b not in manual_edges:
             remove(a,b,"tiny fragment")
     spans = np.flatnonzero(np.diff(np.r_[False,keep,False])).reshape(-1,2).tolist()
     track = np.r_[0,np.cumsum(keep)]
@@ -218,7 +229,8 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
             continue
         for x,y in removed:
             overlap=min(b,y)-max(a,x)
-            if overlap>0 and (overlap<b-a or sensitive(w["word"])):
+            name=w["word"].strip().istitle() and w["word"].strip().isalpha() and not w["word"].strip() in {"The","This","That","And"}
+            if overlap>0 and (overlap<b-a or sensitive(w["word"]) or (name and x>0 and y<n)):
                 reason="shortened" if overlap<b-a else "removed"
                 review.append([max(0,a/FPS),f"Check meaning. Cut {reason} “{w['word'].strip()}”."])
                 break

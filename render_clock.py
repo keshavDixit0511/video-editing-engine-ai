@@ -148,6 +148,26 @@ def presentation_frame(plan,tick):
     return max(0,min(plan["render_frames"],math.ceil(shifted(plan,tick)*float(rate)/FPS-1e-6)))
 
 
+def caption_ranges(plan):
+    """Allocate an ordered nonempty output range for every surviving cue."""
+    lines=plan.get("captions",[])
+    count=plan["render_frames"]
+    if len(lines)>count:
+        raise SystemExit("More captions than output frames. Raise FPS or combine short captions.")
+    result=[]
+    previous=0
+    for i,line in enumerate(lines):
+        a=presentation_frame(plan,line["frame"])
+        b=presentation_frame(plan,line["end"]+(0 if line.get("exact") else 6))
+        # Reserve a frame for every later cue even for a dense run at the end.
+        first=min(max(a,previous),count-len(lines)+i)
+        if result:
+            result[-1]=(result[-1][0],min(result[-1][1],first))
+        result.append((first,min(count,max(first+1,b))))
+        previous=first+1
+    return result
+
+
 def schedule(plan):
     """Map kept source intervals to output without accumulating rounding error at cuts."""
     rate = Fraction(plan["render_rate"])

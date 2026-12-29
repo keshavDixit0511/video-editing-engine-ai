@@ -26,7 +26,7 @@ GRADES={
     "cinematic":((4,-3,4),1.08), "bold":((-3,-2,2),1.12),
     "soft":((5,6,7),.93), "night":((4,-6,-7),1.05),
 }
-MOTIONS=("steady","fade","lift","slide","pop","bounce","focus","drift")
+MOTIONS=("steady","fade","lift","slide","pop","bounce","focus","drift","spring","reveal")
 FONT_DIR=Path(os.environ.get("WINDIR","C:/Windows"))/"Fonts"
 FONT_FILES={"Segoe UI Black":"seguibl","Segoe UI":"segoeuib","Impact":"impact",
             "Arial":"arialbd","Arial Black":"ariblk","Nirmala UI":"NirmalaB","Georgia":"georgiab",

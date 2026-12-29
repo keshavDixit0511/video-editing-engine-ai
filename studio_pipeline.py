@@ -373,11 +373,14 @@ def process(args,work,report,refs,cuts,fixes,meter):
             stats["audio_hash"]=audio_hash
             stats["picture_key"]=render_resume.picture_key(plan,style,take,args.start,args.broll,observations,attempt)
         target=work/"short.mp4"
-        stats.update(quality.verify(target,plan,args.preview))
+        expected=stats.pop("pixel_samples",None)
+        stats.update(quality.verify(target,plan,args.preview,expected))
         stats["issues"].extend(quality.coverage_issues(plan,stats.get("coverage",{})))
         stats["issues"].extend(dict.fromkeys(plan.get("track_notes",[])))
         stats["issues"].extend(plan.get("audio_notes",[]))
         if segments:
+            if not stats["issues"]:
+                segments.retain()
             segments.clear()
         if stats["hidden_cards"]:
             stats["issues"].append(f"Template hidden on {stats['hidden_cards']} frames to protect the subject.")
@@ -402,6 +405,7 @@ def process(args,work,report,refs,cuts,fixes,meter):
         stats["normalization"]=plan["normalization"]
         stats["channels"]=plan["channels"]
         stats["hum_hz"]=plan.get("hum_hz")
+        stats["cleanup_frames"]=plan.get("cleanup_frames",0)
         stats["issues"]=list(dict.fromkeys(stats["issues"]))
         report["checks"]=stats
         sheet=work/"review.jpg"

@@ -72,7 +72,44 @@ def dimensions(v,width=1080):
     return round(w*scale/2)*2,round(h*scale/2)*2
 
 
-def verify(target,plan,preview):
+def checkpoints(plan):
+    from render_clock import caption_ranges,presentation_frame
+    import tracks
+    count=plan["render_frames"]
+    rate=float(Fraction(plan["render_rate"]))
+    points={0,count-1,count//2}
+    for a,b in caption_ranges(plan):
+        points.update((a-1,a,b-1,b))
+    for key in ("events","titles","callouts","cutaways"):
+        for item in plan.get(key,[]):
+            a=presentation_frame(plan,item["frame"])
+            b=presentation_frame(plan,item.get("end",item["frame"]+item.get("duration",29)))
+            points.update((a-1,a,(a+b)//2,b-1,b))
+    for clip in tracks.active(plan,"Video"):
+        a=round(clip["start"]*rate)
+        b=round((clip["start"]+clip["length"])*rate)
+        points.update((a,(a+b)//2,b-1))
+    points=sorted(n for n in points if 0<=n<count)
+    if len(points)>192:
+        points=[points[round(j*(len(points)-1)/191)] for j in range(192)]
+    return set(points)
+
+
+def pixel_checks(path,expected):
+    import numpy as np
+    actual=np.fromfile(path,dtype=np.uint8)
+    if len(actual)!=len(expected)*90*160:
+        raise SystemExit("Incomplete decoded frame verification.")
+    failures=[]
+    for n,frame in zip(sorted(map(int,expected)),actual.reshape(-1,160,90)):
+        reference=np.frombuffer(bytes.fromhex(expected[str(n)]),np.uint8).reshape(160,90)
+        diff=np.abs(frame.astype(np.int16)-reference)
+        if diff.mean()>8 or diff.reshape(32,5,18,5).mean(axis=(1,3)).max()>32:
+            failures.append(n)
+    return failures
+
+
+def verify(target,plan,preview,expected=None):
     v,a=probe(target)
     if not a:
         raise SystemExit("The exported audio stream is missing.")
@@ -88,11 +125,17 @@ def verify(target,plan,preview):
     # Map the same decoded video to QA and the review sheet. Check progress on
     # the null output so a completed contact sheet cannot hide an early exit.
     sheet=target.with_name("review.jpg")
+    extra=[]
+    pixels=target.with_name("decoded.gray")
+    if expected:
+        selection="+".join(f"eq(n,{n})" for n in sorted(map(int,expected)))
+        extra=["-map","0:v:0","-vf",f"select='{selection}',scale=90:160:flags=area:out_range=full,format=gray",
+               "-fps_mode","passthrough","-threads","1","-f","rawvideo",str(pixels)]
     test=subprocess.run(["ffmpeg","-nostdin","-progress","pipe:1","-hide_banner","-nostats","-xerror","-threads","3","-i",str(target),
         "-map","0:v:0","-map","0:a:0","-vf","scale=180:320,blackdetect=d=0.10:pix_th=0.075,freezedetect=n=-54dB:d=1.5",
         "-af","ebur128=peak=true:framelog=verbose,volumedetect","-f","null","-",
         "-map","0:v:0","-vf",f"fps={6/round(duration,5)}:round=up,scale=225:400,tile=6x1:padding=4:color=0x101218",
-        "-frames:v","1","-q:v","2",str(sheet)],capture_output=True,check=True)
+        "-frames:v","1","-q:v","2",str(sheet),*extra],capture_output=True,check=True)
     counts=re.findall(rb"(?m)^frame=\s*(\d+)",test.stdout)
     if not counts or int(counts[-1])!=int(v["nb_frames"]) or not sheet.is_file():
         raise SystemExit("Incomplete export check or missing review sheet.")
@@ -101,6 +144,10 @@ def verify(target,plan,preview):
     if (not levels or float(levels[-1])<-55) and not plan.get("allow_silence"):
         raise SystemExit("Export is silent or too quiet. Check the microphone.")
     issues=[]
+    if expected:
+        failed=pixel_checks(pixels,expected)
+        if failed:
+            issues.append(f"Decoded picture differs from the composite at {len(failed)} samples starting at frame {failed[0]}.")
     loud=re.findall(r"\bI:\s+([-\d.]+) LUFS",log)
     peaks=re.findall(r"Peak:\s+([-\d.]+) dBFS",log)
     if loud and not plan.get("allow_silence") and not -20<=float(loud[-1])<=-12:
@@ -118,7 +165,7 @@ def verify(target,plan,preview):
         if shot["end"]-shot["frame"]<15:
             issues.append(f"Very short insert near {shot['frame']/30:.2f}s. Check readability.")
     issues.extend(timeline_checks(plan))
-    return dict(video=[v["width"],v["height"]],fps=float(rate),duration_difference_ms=round(skew*1000,1),
+    return dict(decoded_samples=len(expected or {}),video=[v["width"],v["height"]],fps=float(rate),duration_difference_ms=round(skew*1000,1),
                 integrated_lufs=float(loud[-1]) if loud else None,true_peak_dbtp=float(peaks[-1]) if peaks else None,
                 peak_dbfs=float(levels[-1]) if levels else None,issues=issues,full_decode=True)
 
@@ -222,7 +269,7 @@ def first_collision(plan,clip,end):
 def coverage_issues(plan,drawn):
     """Compare independent scheduled frame ranges with compositor observations."""
     from bisect import bisect_left
-    from render_clock import schedule,presentation_frame
+    from render_clock import schedule,caption_ranges
     import tracks
     ticks=[row[1] for row in schedule(plan)]
     rate=float(Fraction(plan["render_rate"]))
@@ -234,13 +281,14 @@ def coverage_issues(plan,drawn):
         if (count,start,end)!=(last-first,first,last-1):
             issues.append(f"{name} at {first/rate:.3f}s drawn on {count} of {last-first} expected frames. Check timing or obstruction.")
     def check(name,a,b):
-        compare(name,bisect_left(ticks,round(a,8)),bisect_left(ticks,round(b,8)))
-    lines=plan.get("captions",[])
-    for i,c in enumerate(lines):
-        end=c["end"]+(0 if c.get("exact") else 6)
-        if i+1<len(lines):
-            end=min(end,lines[i+1]["frame"])
-        compare(f"Caption {i+1}",presentation_frame(plan,c["frame"]),presentation_frame(plan,end))
+        first,last=bisect_left(ticks,round(a,8)),bisect_left(ticks,round(b,8))
+        if first==last and b>a:
+            from render_clock import shifted
+            if shifted(plan,b)>shifted(plan,a)+1e-7:
+                issues.append(f"{name} has no visible frame at this FPS.")
+        compare(name,first,last)
+    for i,(first,last) in enumerate(caption_ranges(plan)):
+        compare(f"Caption {i+1}",first,last)
     for key,label in [("titles","Title"),("cutaways","Insert"),("callouts","Graphic")]:
         for i,c in enumerate(plan.get(key,[])):
             end=c.get("end",c["frame"]+29)

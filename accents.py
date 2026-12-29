@@ -2,7 +2,7 @@
 import cv2
 import numpy as np
 
-SHAPES=("Arrow","Check","Cross","Ring","Target","Burst","Bars","Trend","Brackets","Chevron","Signal","Orbit","Waveform")
+SHAPES=("Arrow","Check","Cross","Ring","Target","Burst","Bars","Trend","Brackets","Chevron","Signal","Orbit","Waveform","Progress","Timeline","Compare")
 COLORS={"Match":None,"Gold":(65,201,255),"Coral":(104,97,255),"Mint":(175,250,94),
         "Ice":(255,217,111),"White":(255,255,255)}
 ENTRIES=("Scale","Slide","Fade","Spin")
@@ -51,6 +51,19 @@ def draw(frame,item,age,hue,free):
     elif shape=="Burst":
         for a in np.arange(8)*np.pi/4:
             line(*[(np.cos(a)*r,np.sin(a)*r) for r in (34,70)])
+    elif shape=="Progress":
+        cv2.ellipse(layer,point(0,0),(px:=round(62*factor*size),px),-90,0,360*min(1,(age+1)/24),ink,round(10*factor),cv2.LINE_AA)
+    elif shape=="Timeline":
+        line((-70,0),(70,0))
+        for j in range(4):
+            if age>=j*4:
+                cv2.circle(layer,point(j*44-66,0),round(10*factor),ink,-1,cv2.LINE_AA)
+                line((j*44-66,0),(j*44-66,35*(-1)**j))
+    elif shape=="Compare":
+        for j,height in enumerate((49,86)):
+            x1=j*64-50
+            cv2.rectangle(layer,point(x1,48),point(x1+36,48-height*min(1,(age+1)/12)),ink,-1,cv2.LINE_AA)
+        line((-64,52),(64,52))
     elif shape=="Signal":
         for r in (25,45,65):
             line(*[(r*np.sin(a),32-r*np.cos(a)) for a in np.linspace(-.92,.92,19)])

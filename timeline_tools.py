@@ -4,17 +4,33 @@ import zlib
 from tkinter import simpledialog
 from fractions import Fraction
 import render_clock as clock
-import studio_update
+import projects
 
 
 def snapshot(data):
     return zlib.compress(json.dumps(data,ensure_ascii=False).encode(),1)
 
 
+def edit_signature(data):
+    """Ignore target pace and descriptive metadata when comparing rendered decisions."""
+    import hashlib
+    style=data["style"]
+    design={k:style[k] for k in ("look","caption_motion","font","typeface","accent","strong_outline","grade_name") if k in style}
+    plan=data["timeline"]
+    timeline={k:v for k,v in plan.items() if k not in ("waveform","template_slots","events")}
+    timeline["events"]=[{k:v for k,v in e.items() if k!="reason"} for e in plan.get("events",[]) if isinstance(e,dict)]
+    if any(e.get("kind")=="push" for e in timeline["events"]):
+        design["punch"]=style.get("punch")
+        design["motion"]=[s["punch"] for s in style.get("sections",[])]
+    recipe=data.get("recipe",{})
+    return hashlib.sha256(json.dumps([timeline,design,recipe.get("music")],sort_keys=True).encode()).hexdigest()
+
+
 def preview_key(root,data,video,precise):
     """Reuse only the live, unchanged preview and its original media inputs."""
     from pathlib import Path
     try:
+        import hashlib
         recipe=data["recipe"]
         paths=[Path(video),Path(recipe["take"]),root/"Brand assets"/"logo.png"]
         if recipe.get("music"):
@@ -28,7 +44,10 @@ def preview_key(root,data,video,precise):
         def stamp(path):
             info=path.stat()
             return str(path),info.st_size,info.st_mtime_ns
-        return precise,snapshot(data),tuple(stamp(p) for p in paths if p.is_file())
+        paths.extend(sorted(root.glob("*.py")))
+        clean={k:v for k,v in data.items() if k not in ("project_id","checks","performance")}
+        raw=json.dumps([precise,clean,[stamp(p) for p in paths if p.is_file()]],sort_keys=True).encode()
+        return hashlib.sha256(raw).hexdigest()
     except (OSError,KeyError,TypeError):
         return None
 
@@ -57,6 +76,28 @@ def cue(plan,seconds,length,text):
     return item
 
 
+def disk_preview(root,key,entry=None):
+    cache=root/".studio"/"preview-index.json"
+    if not key:
+        return
+    try:
+        records=json.loads(cache.read_text("utf8")) if cache.is_file() else {}
+        if not isinstance(records,dict):
+            return
+        if entry:
+            from studio_update import atomic
+            report,movie,stamp=entry
+            records[key]=[report.name,movie.name,stamp]
+            atomic(cache,json.dumps(dict(list(records.items())[-12:])).encode())
+        elif key in records:
+            from pathlib import Path
+            report,movie,stamp=records[key]
+            if all(Path(n).name==n for n in (report,movie)) and report.endswith(".edit.json") and movie.endswith(".mp4"):
+                return root/"export"/report,root/"export"/movie,stamp
+    except (OSError,TypeError,ValueError):
+        return
+
+
 class Timeline:
     def __init__(self,ui,folder):
         self.ui=ui
@@ -67,12 +108,17 @@ class Timeline:
         self.drag=None
         self.reset()
 
+    def snapshot(self):
+        if not self.ui.data:
+            return snapshot(None)
+        return snapshot(dict(self.ui.data,_draft=dict(base=self.ui.settings,values=self.ui.current_settings())))
+
     def reset(self):
         self.history=[]
         self.future=[]
         self.position=self.left=0
         self.zoom=1
-        self.last=snapshot(self.ui.data)
+        self.last=self.snapshot()
 
     def record(self,remember=True):
         if remember:
@@ -80,9 +126,9 @@ class Timeline:
             self.future.clear()
             if sum(map(len,self.history))>24*1024*1024:
                 self.history.pop(0)
-        self.last=snapshot(self.ui.data)
+        self.last=self.snapshot()
         try:
-            studio_update.atomic(self.path,zlib.decompress(self.last))
+            projects.autosave(self.path,zlib.decompress(self.last))
             return "Draft saved locally."
         except OSError:
             return "Autosave failed. Use Save plan."
@@ -94,6 +140,9 @@ class Timeline:
             return
         dest.append(self.last)
         ui.data=json.loads(zlib.decompress(source.pop()))
+        state=ui.data.pop("_draft",None)
+        if state:
+            ui.restore_controls(state)
         ui.fps_changed()
         ui.edited("Redone." if redo else "Undone.",False)
 
@@ -143,6 +192,7 @@ class Timeline:
         if value is None:
             return
         keys=[k for k in plan.get("zoom_keys",[]) if abs(k[0]-t)>.001]
+        plan.pop("template_zoom",None)
         plan["zoom_keys"]=sorted(keys+[[t,value/100]]) if value>=0 else []
         self.ui.edited("Zoom curve updated.")
 

@@ -62,7 +62,8 @@ def videos(folder):
 
 
 def edit(args, work):
-    report = json.loads(args.plan.read_text(encoding="utf8")) if args.plan else None
+    from projects import resolve
+    report = resolve(json.loads(args.plan.read_text(encoding="utf8")),args.plan) if args.plan else None
     if report is not None:
         recipe = report["recipe"]
         args.take=Path(recipe["take"])

@@ -68,6 +68,7 @@ def apply(data,kind,choice,seconds,label="",media=()):
         curve=CURVES[first]
         if tick>0 and not any(k[0]<tick for k in keys):
             keys.append([0,0])
+        plan.pop("template_zoom",None)
         plan["zoom_keys"]=sorted(keys+[[tick+length*j/(len(curve)-1),z*second/100] for j,z in enumerate(curve)])
     elif kind=="Split screen":
         if len(media)!=2:
@@ -287,6 +288,15 @@ def polish(plan,style,observations):
         events.append(dict(frame=t,kind="push",reason="beat and phrase" if beat else "clear emphasis"))
         count+=1
     events.sort(key=lambda e:e["frame"])
+    recent=[]
+    for event in events:
+        if event.get("reason") in ("manual","saved reference") or event["kind"] in ("match","none"):
+            continue
+        recent=[r for r in recent if event["frame"]-r[0]<90]
+        if len(recent)>=3 or sum(k==event["kind"] for _,k in recent)>=2:
+            event.update(kind="match",reason="reduce repeated motion")
+        else:
+            recent.append((event["frame"],event["kind"]))
     accents_added=0
     for cue in plan["callouts"]:
         if cue.get("percent") is None:

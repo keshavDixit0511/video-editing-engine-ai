@@ -144,6 +144,9 @@ def captions(work,groups,profile,duration,lines_plan=None,speaker=None,plan=None
     if speaker:
         lines.extend(nameplate(speaker,color))
         tiles.append(None)
+    from render_clock import caption_ranges, presentation_frame
+    from fractions import Fraction
+    ranges=caption_ranges(plan) if plan and plan.get("render_frames") and lines_plan else []
     subs=[]
     for i,raw_group in enumerate(groups):
         group=surviving_words(raw_group,plan or {})
@@ -154,6 +157,8 @@ def captions(work,groups,profile,duration,lines_plan=None,speaker=None,plan=None
         end=min(duration,group[-1]["end"]+(0 if setting.get("exact") else 6),groups[i+1][0]["start"] if i+1<len(groups) else duration)
         phrase=" ".join(w["word"].strip() for w in group)
         begin,finish=shifted(plan or {},start),shifted(plan or {},end)
+        if ranges and ranges[i]!=(presentation_frame(plan,start),presentation_frame(plan,end)):
+            begin,finish=(frame*FPS/float(Fraction(plan["render_rate"])) for frame in ranges[i])
         if finish-begin>.03:
             subs.append(srt_cue(len(subs)+1, begin/FPS, finish/FPS, phrase))
         parts=[safe(w["word"].strip()) for w in group]

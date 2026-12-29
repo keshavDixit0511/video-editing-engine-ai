@@ -96,6 +96,36 @@ def hum_frequency(dry):
     return next((hz for hz,n in counts.items() if n>=4),None)
 
 
+def cleanup(dry,decision):
+    """Attenuate isolated bass bursts and quiet unvoiced noise between known words."""
+    count=len(dry)
+    protected=np.zeros(count,bool)
+    for line in decision.get("captions",[]):
+        for word in line.get("words",[]):
+            protected[max(0,int(word["start"])-2):int(word["end"])+3]=True
+    rms=np.sqrt(frame_power(dry))/32768
+    gain=np.ones(count)
+    voice=np.percentile(rms,85)
+    if voice<.003 or count<12:
+        return gain,8
+    floor=float(np.percentile(rms,10))
+    window=np.hanning(STEP)
+    for pos in range(0,count,90):
+        x=dry[pos:pos+90].reshape(-1,STEP,dry.shape[-1] if dry.ndim==3 else 1).mean(axis=2)
+        spec=np.abs(np.fft.rfft(x*window,axis=1))**2
+        power=spec[:,1:].sum(axis=1)+1
+        bass=spec[:,1:5].sum(axis=1)/power
+        air=spec[:,80:310].sum(axis=1)/power
+        for j,low in enumerate(bass):
+            i=pos+j
+            if low>.72 and rms[i]>max(voice*1.7,.05) and rms[i]>2*np.median(rms[max(0,i-5):i+6]):
+                gain[i]=.74
+            elif protected.any() and not protected[i] and air[j]>.44 and 2*floor<rms[i]<voice*.32:
+                gain[i]=.78
+    decision["cleanup_frames"]=int((gain<1).sum())
+    return gain,round(float(np.clip(6+floor*400,6,10)))
+
+
 def dialogue(work,decision,clean):
     frames=decision["frames"]
     channels=decision.get("channels",1)
@@ -104,13 +134,14 @@ def dialogue(work,decision,clean):
     if not dry.any():
         return np.zeros((frames*STEP,channels),np.float32)
     hum=hum_frequency(dry) if clean else None
+    gain,noise=cleanup(dry,decision) if clean else (None,0)
     del dry
     filters="highpass=f=70"
     if hum:
         filters+=f",equalizer=f={hum}:t=q:w=18:g=-12"
         decision["hum_hz"]=hum
     if clean:
-        filters+=",afftdn=nr=8:nf=-42:tn=1,agate=threshold=0.010:ratio=1.6:range=0.4:attack=6:release=160,equalizer=f=3050:t=q:w=1.3:g=1.5"
+        filters+=f",afftdn=nr={noise}:nf=-42:tn=1,agate=threshold=0.010:ratio=1.6:range=0.4:attack=6:release=160,equalizer=f=3050:t=q:w=1.3:g=1.5"
         filters+=",deesser=i=0.16:m=0.28,acompressor=threshold=0.17:ratio=1.6:attack=12:release=140"
     norm="loudnorm=I=-16:TP=-2:LRA=10"
     decision["normalization"]="single pass"
@@ -140,10 +171,16 @@ def dialogue(work,decision,clean):
         decision["normalization"]="dry fallback"
         voice-=voice.mean(axis=0)
         decision.setdefault("audio_notes",[]).append("Bypassed invalid voice normalization. Check the recording.")
+    if gain is not None and np.any(gain<1):
+        centers=np.arange(len(gain))*STEP+STEP/2
+        for start in range(0,len(voice),RATE):
+            chunk=voice[start:start+RATE]
+            chunk*=np.interp(start+np.arange(len(chunk)),centers,gain)[:,None]
     return voice
 
 
 def mix(root,work,decision,music,level,clean,sfx):
+    decision["cleanup_frames"]=0
     decision.pop("audio_notes",None)
     decision.pop("hum_hz",None)
     decision["normalization"]="silent"
@@ -180,23 +217,33 @@ def mix(root,work,decision,music,level,clean,sfx):
             voice[i*STEP:(i+1)*STEP]+=chunk*norm*(gain[i]+(target-gain[i])*ramp)[:,None]
     voice=voice[:samples]
     if sfx:
-        custom=next((p for p in sorted((root/"Sound effects").glob("*")) if p.suffix.lower() in AUDIO),None)
-        if custom:
-            sound=sample(custom,.48,RATE)
-        else:
-            # Short shaped air sweep with no external audio dependencies.
-            t=np.arange(round(.26*RATE))/RATE
-            rng=np.random.default_rng(41)
-            sound=np.convolve(rng.normal(size=len(t)),np.ones(14)/14,"same")*np.sin(np.pi*t/.26)**3
-        if sound.size:
-            sound=sound*(.044/max(.01,np.max(np.abs(sound))))
-            for ev in decision["events"]:
-                if ev.get("covered") or ev["kind"] in {"match","none"}:
-                    continue
-                if any(x<=ev["frame"]<y for x,y in cuts):
-                    continue
-                a=max(0,round(clock.shifted(decision,ev["frame"])*STEP)-len(sound)//2)
-                b=min(a+len(sound),len(voice))
+        files=sorted(p for p in (root/"Sound effects").glob("*") if p.is_file() and p.suffix.lower() in AUDIO)
+        library={}
+        last=-RATE
+        for ev in sorted(decision["events"],key=lambda e:e["frame"]):
+            kind=ev["kind"]
+            if ev.get("covered") or kind in {"match","none"} or any(x<=ev["frame"]<y for x,y in cuts):
+                continue
+            at=round(clock.shifted(decision,ev["frame"])*STEP)
+            if at-last<RATE*.38:
+                continue
+            last=at
+            family="tap" if kind in ("push","punch","shake") else "air" if kind in ("rack","blur","dissolve") else "sweep"
+            custom=next((p for token in (kind,family) for p in files if token in p.stem.casefold()),files[0] if files else None)
+            key=custom or family
+            if key not in library:
+                if custom:
+                    sound=sample(custom,.48,RATE)
+                else:
+                    length,width,seed={"tap":(.085,8,10),"air":(.32,24,23),"sweep":(.26,14,41)}[family]
+                    t=np.arange(round(length*RATE))/RATE
+                    noise=np.random.default_rng(seed).normal(size=len(t))
+                    sound=np.convolve(noise,np.ones(width)/width,"same")*np.sin(np.pi*t/length)**3
+                library[key]=sound*(.044/max(.01,np.max(np.abs(sound)))) if sound.size else sound
+            sound=library[key]
+            a=max(0,at-len(sound)//2)
+            b=min(a+len(sound),len(voice))
+            if b>a:
                 voice[a:b]+=sound[:b-a,None]
     # Leave headroom for AAC. Remove measurable DC per channel before limiting.
     dc=voice.mean(axis=0)

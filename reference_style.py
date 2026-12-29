@@ -66,6 +66,7 @@ def sample(path):
            "-t","45","-an","-vf","scale=160:160:force_original_aspect_ratio=decrease,select='gt(scene,0.26)',showinfo",
            "-f","null","-"]
     cuts, motion, bands, colors, text_colors = [], [], [], [], []
+    path_motion=[]
     last = None
     luminance, contrast, tint, zooms, shifts, widths = [],[],[],[],[],[]
     # showinfo can exceed a Windows pipe buffer before the next video frame.
@@ -91,6 +92,8 @@ def sample(path):
                             if transform is not None:
                                 zooms.append(abs(np.linalg.norm(transform[0,:2])-1))
                                 shifts.append(abs(transform[0,2])/54)
+                                path_motion.append([round(i/5,2),round(float(np.linalg.norm(transform[0,:2])-1),4),
+                                                    round(float(transform[0,2]/54),4),round(float(transform[1,2]/96),4)])
                 if change > 31 and (not cuts or i/5-cuts[-1] >= .39):
                     cuts.append(i/5)
             if i%2 == 0:
@@ -135,7 +138,7 @@ def sample(path):
         break
     # Measure vertical travel of the detected text band between samples.
     drift=float(np.median(np.abs(np.diff([float(t[0]) for t in bands])))) if len(bands)>=4 else 0
-    return dict(caption_travel=round(drift,4),reference=path.name, seconds=i/5, cuts=cuts, shot=round(pace,2),
+    return dict(motion_samples=path_motion,caption_travel=round(drift,4),reference=path.name, seconds=i/5, cuts=cuts, shot=round(pace,2),
                 onset_rate=round(len(accents)/(i/5),3),
                 cut_on_sound=round(sum(any(abs(t*30-b)<=3 for b in accents) for t in cuts)/max(1,len(cuts)),3),
                 light=round(float(np.median(luminance or [120])),1),

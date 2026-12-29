@@ -91,6 +91,9 @@ def editorial(audio, transcript, observations, seconds, manual, keep, best, tigh
         a,b = left["text"].casefold(),right["text"].casefold()
         similarity = SequenceMatcher(None,a,b).ratio()
         if min(len(a.split()),len(b.split()))>=3 and similarity>=.65:
+            if any(ch.isdigit() for ch in a+b) or tokens(a+b)&{"never","not","नहीं","मत","nahi","without"}:
+                if a!=b:
+                    flags.append([left["start"],"Compare numbers or negations before choosing between these takes."])
             difference=.55*(left["confidence"]-right["confidence"])+.45*(left["quality"]-right["quality"])
             suggestion=("First take scored higher." if difference>.08 else
                         "Second take scored higher." if difference<-.08 else "Similar clarity.")
@@ -116,6 +119,9 @@ def editorial(audio, transcript, observations, seconds, manual, keep, best, tigh
         options = [s for s in hooks if s["start"]<=len(audio)/FPS-.72*seconds]
         if options:
             start = max(0,options[0]["start"]-.14)
+            previous=max((s["end"] for s in sections if s["end"]<=options[0]["start"]),default=0)
+            if start<previous:
+                start=options[0]["start"]
             cuts.append((0,start,"selected opening"))
             reasons.append(f"Start on a strong sentence near {start:.2f}s. Keep subsequent dialogue in order.")
     if tight:
@@ -130,6 +136,8 @@ def editorial(audio, transcript, observations, seconds, manual, keep, best, tigh
     endtext = "".join(w["word"] for w in words[-14:])
     if words and not tokens(endtext)&CTA:
         reasons.append("Consider ending on a specific takeaway or a short invitation.")
+    if sum(b-a for a,b in spans)<min(len(audio),seconds*FPS)*.6:
+        flags.append([0,"Much of the selected window was removed. Check context and pauses."])
     review.extend(flags)
     return spans,words,changes,review,dict(hook_options=hooks[:3],notes=reasons)
 

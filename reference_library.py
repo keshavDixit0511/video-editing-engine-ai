@@ -130,7 +130,7 @@ def candidates(paths,take,cache=None):
             if original:
                 profile=original["measurements"][0]
             else:
-                saved=cache/(identity+".v2.json")
+                saved=cache/(identity+".v3.json")
                 if saved.exists():
                     profile=json.loads(saved.read_text(encoding="utf8"))
                 else:
@@ -281,10 +281,17 @@ def sections(style,words,seconds):
         gaps=[y-x for x,y in zip(edges,edges[1:]) if .4<y-x<10]
         cadence=median(gaps) if gaps else ref["shot"]
         shot=max(.8,min(5,style["shot"]*max(.6,min(1.5,(cadence+desired)/(2*max(1,ref["shot"]))))))
+        motion=[row for row in ref.get("motion_samples",[]) if a/end<=row[0]/ref["seconds"]<b/end]
+        travel=median(abs(x[1]) for x in motion) if motion else 0
+        horizontal=median(x[2] for x in motion) if motion else 0
+        vertical=median(x[3] for x in motion) if motion else 0
         transition="whip" if ref.get("slide",0)>.07 and energy>.65 else style["transition"]
+        if max(abs(horizontal),abs(vertical))>.05 and energy>.55:
+            transition=("right" if horizontal>0 else "left") if abs(horizontal)>abs(vertical) else ("down" if vertical>0 else "up")
         if name=="Close" and energy<.75:
             transition="match"
         result.append(dict(name=name,frame=a,end=b,reference=ref["reference"],shot=round(shot,3),
-                           transition=transition,punch=round(min(.14,.5*(style["punch"]+ref.get("zoom",0))),3),
+                           transition=transition,zoom_frames=round(max(7,min(24,20-180*travel))),
+                           punch=round(min(.14,.5*(style["punch"]+ref.get("zoom",0))+min(.03,travel)),3),
                            why=f"{speed:.1f} words/s" if words else "Visual pace without subtitles"))
     return result

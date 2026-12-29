@@ -8,6 +8,7 @@ import shutil
 import art_direction as art
 import render_clock
 import timeline_tools
+import projects
 import short_type
 import creative
 import studio_update as updates
@@ -164,7 +165,7 @@ class Studio:
         self.win=win
         for folder in ("raw videos","style reference","export","B-roll","Music","Sound effects","Brand assets"):
             (ROOT/folder).mkdir(exist_ok=True)
-        win.title("Reels Studio 2.1 RC   /   Auto Mix")
+        win.title("Reels Studio 2.2 RC   /   Auto Mix")
         win.configure(bg=BG)
         win.geometry(f"{min(1170,win.winfo_screenwidth()-50)}x{min(800,win.winfo_screenheight()-96)}")
         win.minsize(900,615)
@@ -303,6 +304,7 @@ class Studio:
             ("Caption font","font","auto",["auto",*creative.FONTS]),
             ("Text motion","motion","auto",["auto",*creative.MOTIONS]),
             ("Color","grade","auto",["auto",*creative.GRADES]),
+            ("Template mode","template-mode","preserve",["preserve","merge","replace"]),
             ("Caption area","platform","auto",["auto","reels","shorts","tiktok"]),
             ("Export FPS","fps","30",["source","24","25","30","50","60","90","120"]),
             ("Width (px)","width","1080",["720","1080","1440","2160"]),
@@ -317,6 +319,7 @@ class Studio:
             ctl.pack(side="right",ipady=4)
         self.label(details,"Remove     4-6, 10-12\nWord fixes     drill=reel",9,MUTED).pack(anchor="w",padx=16,pady=4)
         self.inputs["fps"].trace_add("write",self.fps_changed)
+        self.button(details,"Projects and revisions",lambda:projects.manage(self,ROOT)).pack(fill="x",padx=16,pady=4)
         self.button(details,"Compare 3 paces",lambda:self.run("variations")).pack(fill="x",padx=16,pady=4)
         section(details,"Editing options")
         toggles=panel(details,PANEL)
@@ -336,6 +339,8 @@ class Studio:
         right=panel(main,PANEL)
         right.pack(side="left",expand=True,fill="both")
         self.defaults=self.current_settings()
+        for var in self.inputs.values():
+            var.trace_add("write",self.settings_changed)
         self.home=panel(right,PANEL)
         self.home.pack(fill="both",expand=True)
         self.poster_request=0
@@ -655,8 +660,26 @@ class Studio:
             if key=="take":
                 self.status.configure(text="Choose Styles for specific references, or leave Auto Mix on and build your plan.")
 
+    def settings_changed(self,*args):
+        if not self.data or getattr(self,"loading",False) or not hasattr(self,"settings"):
+            return
+        self.dirty=True
+        self.preview_stamp=None
+        self.status.configure(text=self.editor.record())
+
+    def restore_controls(self,state):
+        self.loading=True
+        try:
+            self.settings=state["base"]
+            for key,value in state["values"].items():
+                if key in self.inputs:
+                    self.inputs[key].set(value)
+        finally:
+            self.loading=False
+
     def replace_allowed(self):
-        return not self.dirty or messagebox.askokcancel("Unsaved changes","Discard your unsaved timeline changes?")
+        changed=self.dirty or (self.data is not None and self.current_settings()!=self.settings)
+        return not changed or messagebox.askokcancel("Unsaved changes","Discard unsaved timeline and setting changes?")
 
     def load(self,path=None):
         path=path or filedialog.askopenfilename(initialdir=ROOT/"export",filetypes=[("Edit plan","*.edit.json")])
@@ -670,7 +693,9 @@ class Studio:
                 self.loading=False
 
     def show(self,path,loaded=False):
-        data=json.loads(path.read_text(encoding="utf8"))
+        data=projects.resolve(json.loads(path.read_text(encoding="utf8")),path)
+        draft=data.pop("_draft",None)
+        projects.identify(data)
         if loaded:
             recipe=data["recipe"]
             for key in ("ramp","interpolate","benchmark-gpu","stabilize"):
@@ -693,13 +718,20 @@ class Studio:
         self.home.pack_forget()
         self.workspace.pack(fill="both",expand=True)
         self.data,self.report=data,path
+        self.settings=self.current_settings()
+        if draft:
+            self.restore_controls(draft)
         if loaded or not getattr(self,'reuse_history',False):
             self.editor.reset()
         else:
-            self.editor.last=timeline_tools.snapshot(data)
-        self.dirty=False
-        self.settings=self.current_settings()
+            self.editor.last=self.editor.snapshot()
+        self.dirty=bool(draft)
         self.review()
+        if draft:
+            self.fps_changed()
+        absent=projects.missing(data)
+        if absent:
+            self.status.configure(text=f"{len(absent)} missing file(s). Open Projects and revisions to relink.")
         base=str(path)[:-len(".edit.json")]
         self.video=Path(base+".mp4")
         self.preview_stamp=None
@@ -738,6 +770,8 @@ class Studio:
             add(None,"Design","Reused verified video frames and rebuilt audio.")
         if checks.get("full_decode"):
             add(None,"Design",f"Decoded all frames · {checks['fps']:.3f} fps · audio duration difference {checks['duration_difference_ms']} ms")
+            if checks.get("decoded_samples"):
+                add(None,"Design",f"Compared {checks['decoded_samples']} decoded frames against the composite.")
             if checks.get("integrated_lufs") is not None:
                 add(None,"Design",f"{checks['integrated_lufs']} LUFS · {checks.get('true_peak_dbtp')} dBTP · {checks.get('normalization','')}")
         for why in checks.get("issues",[]):
@@ -825,7 +859,7 @@ class Studio:
                 messagebox.showerror("Save plan","This name belongs to a rendered video. Choose a new name.")
                 return
             plan.pop("checks",None)
-            out.write_text(json.dumps(plan,indent=2,ensure_ascii=False),encoding="utf8")
+            updates.atomic(out,json.dumps(plan,indent=2,ensure_ascii=False).encode("utf8"))
             self.reuse_history=True
             self.show(out)
             self.status.configure(text="Saved "+out.name)
@@ -1059,7 +1093,7 @@ class Studio:
         self.draw_timeline()
 
     def prepared(self,settings):
-        changed={k for k in settings if settings[k]!=self.settings[k]}
+        changed={k for k in settings if k!="template-mode" and settings[k]!=self.settings[k]}
         if changed-{"look","speaker","platform","fps","width","interpolate","ramp","font","motion","grade","benchmark-gpu","stabilize"}:
             raise ValueError("Source or timing settings changed. Restore the original settings or build a new plan.")
         data=deepcopy(self.data)
@@ -1109,7 +1143,7 @@ class Studio:
             args+=["--plan",str(path)]
         else:
             for k,v in settings.items():
-                if k=="mute" or not v or v=="auto" or (settings["mute"] and k=="music"):
+                if k in ("mute","template-mode") or not v or v=="auto" or (settings["mute"] and k=="music"):
                     continue
                 if k=="take":
                     args.append(v)
@@ -1179,7 +1213,7 @@ class Studio:
                 if mode=="preview" and self.data:
                     source=Path(self.data["recipe"]["take"])
                     self.pending_preview=timeline_tools.preview_key(ROOT,self.prepared(self.current_settings()),source,self.precise.get())
-                    cached=self.preview_cache.get(self.pending_preview)
+                    cached=self.preview_cache.get(self.pending_preview) or timeline_tools.disk_preview(ROOT,self.pending_preview)
                     if cached:
                         report,movie,stamp=cached
                         if report.is_file() and movie.is_file() and stamp==timeline_tools.preview_key(ROOT,json.loads(report.read_text("utf8")),movie,self.precise.get()):
@@ -1209,11 +1243,16 @@ class Studio:
             last="Could not start the editor."
             completed=0
             errors=[]
+            signatures={}
+            duplicates=[]
             for index,cmd in enumerate(commands,1):
                 path=None
                 self.queue.put(("progress",f"Rendering {index} of {len(commands)}"))
                 try:
-                    with subprocess.Popen(cmd,cwd=ROOT,env=dict(os.environ,REELS_PAUSE=str(self.pause_path)),stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                    env=dict(os.environ,REELS_PAUSE=str(self.pause_path))
+                    if mode=="variations":
+                        env["REELS_COMPARE"]=json.dumps(signatures)
+                    with subprocess.Popen(cmd,cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                              text=True,encoding="utf8",errors="replace",creationflags=subprocess.CREATE_NO_WINDOW) as proc:
                         for line in proc.stdout:
                             if line.startswith("INFO:") or not line.strip():
@@ -1222,17 +1261,24 @@ class Studio:
                             if last.endswith(".edit.json"):
                                 path=Path(last)
                             self.queue.put(("progress",last))
+                    if mode=="variations" and not proc.returncode and last.startswith("Same edit as "):
+                        duplicates.append(cmd[cmd.index("--pace")+1]+" matches "+last[13:])
+                        continue
                     if proc.returncode or not path:
                         path=None
                         errors.append(f"{Path(cmd[-1]).name} — {last}")
                     else:
+                        if mode=="variations":
+                            key=timeline_tools.edit_signature(json.loads(path.read_text("utf8")))
+                            signatures[key]=cmd[cmd.index("--pace")+1]
                         completed+=1
                 except Exception as e:
                     last=str(e)
                     path=None
                     errors.append(last)
             if mode=="variations":
-                self.queue.put(("batch",None,f"Saved {completed} comparison plans in export. Load a compare plan to preview.",errors))
+                note=", ".join(duplicates) or "Load a compare plan to preview."
+                self.queue.put(("batch",None,f"Saved {completed} distinct plans in export. {note}",errors))
             elif mode=="batch":
                 self.queue.put(("batch",None,f"Exported {completed} of {len(commands)} saved plans.",errors))
             else:
@@ -1272,10 +1318,14 @@ class Studio:
                             pass
                     self.show(msg[1])
                     self.settings=self.running_settings
+                    self.editor.last=self.editor.snapshot()
+                    if self.current_settings()!=self.settings:
+                        self.settings_changed()
                     if self.running_mode=="preview":
                         self.preview_stamp=timeline_tools.preview_key(ROOT,self.data,self.video,self.running_precise)
                         if self.pending_preview and self.preview_stamp:
                             self.preview_cache[self.pending_preview]=(msg[1],self.video,self.preview_stamp)
+                            timeline_tools.disk_preview(ROOT,self.pending_preview,self.preview_cache[self.pending_preview])
                             if len(self.preview_cache)>8:
                                 self.preview_cache.pop(next(iter(self.preview_cache)))
                     if self.data.get("checks",{}).get("video",[0])[0]>=720:

@@ -25,6 +25,7 @@ local_analysis.py
 manual_media.py
 motion.py
 presets.py
+projects.py
 quality.py
 reference_library.py
 reference_style.py
@@ -48,6 +49,7 @@ test_precision.py
 test_tracks.py
 test_studio2.py
 test_release21.py
+test_rc.py
 verify_exports.py
 test_short.py
 test_studio.py

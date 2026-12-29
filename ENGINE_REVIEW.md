@@ -1,5 +1,22 @@
 # Reels Studio engineering review
 
+## 2.2 RC local verification
+
+Run the commands in the 2.1 section. The regression suite includes `test_rc.py` for frame conversion, manual edges, speech boundaries, project state, portable media integrity, template behavior, variants and decoded pixel checks.
+
+The local changes cover eight areas.
+
+1. Coordinate caption timing, output frames, subtitle export and coverage checks.
+2. Guard short edge words and flag potentially destructive speech cuts.
+3. Measure movement by reference section and compare distinct edit decisions.
+4. Add graphic and typography choices and control how templates combine.
+5. Adjust local audio cleanup and sound effects using signal measurements.
+6. Cache preview indexes and verified earlier render segments.
+7. Save draft history and package or relink project media.
+8. Compare decoded output samples with the intended composite.
+
+Before a public release, review long recordings, low-light footage, overlapping speech and custom assets. Test installation on a clean Windows machine. A successful offline update simulation covers file replacement and rollback only.
+
 ## 2.1 release candidate
 
 Run `python -m unittest discover`, `python studio.py --check` and `python verify_exports.py` with the configured Python environment. The export script uses temporary files. It checks pixels in a decoded 1080p, 120 fps MP4 and verifies that single-frame captions appear only at zero-based frames 31, 60 and 90. It then renders 56 short synthetic cases. Most are previews. The matrix includes seven full-size outputs and checks subtitle content separately from compositor coverage.

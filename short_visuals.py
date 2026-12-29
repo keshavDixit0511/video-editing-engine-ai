@@ -39,7 +39,8 @@ def movement(events,spans,total,profile):
         local=next((s for s in profile.get("sections",[]) if s["frame"]<=t<s["end"]),None)
         power=strength if not local else strength*local["punch"]/max(.001,profile["punch"])
         target=power if start<power*.5 else 0
-        count=min(total-t,{"impact":8,"clean":21}.get(profile.get("look"),15))
+        easing={"impact":8,"clean":21}.get(profile.get("look"),15)
+        count=min(total-t,local.get("zoom_frames",easing) if local else easing)
         if count<=0:
             continue
         u=np.arange(1,count+1)/count
@@ -311,7 +312,10 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
             return boxes
         tracking=FaceTrack(detect)
         region=RegionTracker(decision.get("track_keys",[]))
+        import quality
         text=Captions(ctx,work,tiles,decision,style)
+        text.samples={}
+        checkpoints=quality.checkpoints(decision)
         title_ids={item["frame"]:j+1 for j,item in enumerate(decision["titles"])}
         begin=0
         if segments:
@@ -393,6 +397,9 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                 text.paint(frame,t,faces,fx.hand_boxes,occupied,i)
                 if preview:
                     frame=cv2.resize(frame,(540,960),interpolation=cv2.INTER_AREA)
+                if i in checkpoints:
+                    thumb=cv2.resize(frame,(90,160),interpolation=cv2.INTER_AREA)
+                    text.samples[str(i)]=cv2.cvtColor(thumb,cv2.COLOR_BGR2GRAY).tobytes().hex()
                 if writing is not None:
                     writing.result()
                 sink=segments.proc if segments else enc
@@ -402,6 +409,11 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                     writing=None
                     segments.checkpoint()
                 if i%90==0:
+                    if i and render_compute.psutil.virtual_memory().available<768*2**20:
+                        if cv2.getNumThreads()>1:
+                            cv2.setNumThreads(1)
+                        budget["throttled"]=True
+                        time.sleep(.15)
                     print(f"Rendering {i}/{len(schedule_rows)} frames",flush=True)
             if writing is not None:
                 writing.result()
@@ -419,7 +431,7 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
             raise EncodingError("Hardware decoding stopped.")
         if dec.returncode or text.checked!=decision["render_frames"]:
             raise SystemExit("Video assembly failed. No new files exported.")
-    return dict(resources=budget,coverage=text.coverage,gpu_operations=sorted(camera.compute.enabled),gpu_comparison=camera.compute.metrics,
+    return dict(pixel_samples=text.samples,resources=budget,coverage=text.coverage,gpu_operations=sorted(camera.compute.enabled),gpu_comparison=camera.compute.metrics,
                 decoder="cuda" if "-hwaccel" in decode else "software",hidden_cards=getattr(fx,"hidden_cards",0),
                 resumed_frames=begin,segments=segments,tracking_stops=region.failures,frames=text.checked,unstable_captions=sorted(text.unstable),corrections=text.corrections(),layout_checks=text.checked,caption_positions=text.adjustments,
                 unplaced_frames=text.hidden,tracking_fallback_frames=tracking.missing,tracking_detections=tracking.detections,

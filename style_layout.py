@@ -47,7 +47,7 @@ def capture(plan):
     return layout
 
 
-def adapt(plan,layout,graphics=True,explicit=False):
+def adapt(plan,layout,graphics=True,explicit=False,mode="preserve"):
     import motion
     if not layout or layout.get("version")!=2:
         return 0
@@ -55,10 +55,25 @@ def adapt(plan,layout,graphics=True,explicit=False):
     def tick(f):
         return min(plan["frames"]-1e-6,clock.original(plan,seconds*f))
     zoom=sorted({tick(t):z for t,z in layout["zoom_keys"] if 0<=t<=1 and 0<=z<=1}.items())
+    if mode not in ("replace","merge","preserve"):
+        raise ValueError("Unknown template mode.")
+    existing=plan.get("zoom_keys",[])
+    if explicit and mode=="replace":
+        plan.pop("zoom_keys",None)
+    elif explicit and mode=="merge":
+        zoom=sorted(dict([*zoom,*existing]).items())
+    elif explicit and existing and not plan.get("template_zoom"):
+        zoom=[]
+    elif explicit:
+        plan.pop("zoom_keys",None)
     if zoom:
+        plan["template_zoom"]=True
         plan["zoom_keys"]=[list(pair) for pair in zoom]
     if explicit:
-        plan["events"]=[]
+        if mode!="merge":
+            plan["events"]=[e for e in plan["events"] if mode=="preserve" and e.get("reason")=="manual"]
+        else:
+            plan["events"]=[e for e in plan["events"] if e.get("reason")!="saved reference"]
         plan["callouts"]=[item for item in plan.get("callouts",[]) if not item.get("from_template")]
         for lane in plan.get("tracks",[]):
             if lane.get("template_id"):
@@ -66,12 +81,14 @@ def adapt(plan,layout,graphics=True,explicit=False):
         plan["tracks"]=[lane for lane in plan.get("tracks",[]) if lane["clips"] or not lane.get("template_id")]
     for row in layout["events"]:
         t=tick(row["at"])
-        if row["kind"] not in motion.KINDS or (not explicit and any(abs(e["frame"]-t)<18 for e in plan["events"])):
+        if row["kind"] not in motion.KINDS or any(abs(e["frame"]-t)<18 for e in plan["events"] if not explicit or e.get("reason")!="saved reference"):
             continue
         plan["events"].append(dict(frame=t,reason="saved reference",**{k:row[k] for k in ("kind","strength","duration") if k in row}))
     plan["events"].sort(key=lambda e:e["frame"])
-    if explicit:
+    if explicit and mode!="merge":
         for line in plan["captions"]:
+            if mode=="preserve" and line.get("manual_position"):
+                continue
             f=clock.shifted(plan,line["frame"])/(30*seconds)
             if layout["captions"]:
                 ref=min(layout["captions"],key=lambda c:abs(f-c["at"]))
@@ -133,9 +150,11 @@ def edit(ui):
             style=json.loads(Path(path).read_text("utf8"))["style"]
             if style.get("layout",{}).get("version")!=2:
                 raise ValueError("Choose a style saved by Studio 2.")
-            adapt(plan,style["layout"],explicit=True)
+            mode=ui.inputs["template-mode"].get() if "template-mode" in ui.inputs else "preserve"
+            adapt(plan,style["layout"],explicit=True,mode=mode)
             slots=plan["template_slots"]
-            data["style"].update({k:style[k] for k in DESIGN if k in style})
+            if mode!="merge":
+                data["style"].update({k:style[k] for k in DESIGN if k in style})
         except (KeyError,ValueError,TypeError,IndexError,OSError,AttributeError,ArithmeticError) as err:
             messagebox.showerror("Template",str(err),parent=ui.win)
             return
