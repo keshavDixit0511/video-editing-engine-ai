@@ -40,7 +40,7 @@ def capture(plan):
             b=min(1,(clip["start"]+clip["length"])*30/total)
             if b<=a:
                 continue
-            row={k:clip[k] for k in (*tracks.FIELDS,"protect","blend") if k in clip}
+            row={k:clip[k] for k in (*tracks.FIELDS,"protect","blend","placement","fade","auto_place") if k in clip}
             row.update(at=a,until=b,keys=[[key[0]/clip["length"],*key[1:]] for key in clip.get("keys",[])])
             clips.append(row)
         layout["tracks"].append(dict(kind=lane["kind"],off=lane.get("off",False),lock=lane.get("lock",False),clips=clips))
@@ -59,6 +59,11 @@ def adapt(plan,layout,graphics=True,explicit=False):
         plan["zoom_keys"]=[list(pair) for pair in zoom]
     if explicit:
         plan["events"]=[]
+        plan["callouts"]=[item for item in plan.get("callouts",[]) if not item.get("from_template")]
+        for lane in plan.get("tracks",[]):
+            if lane.get("template_id"):
+                lane["clips"]=[c for c in lane["clips"] if not c.get("from_template")]
+        plan["tracks"]=[lane for lane in plan.get("tracks",[]) if lane["clips"] or not lane.get("template_id")]
     for row in layout["events"]:
         t=tick(row["at"])
         if row["kind"] not in motion.KINDS or (not explicit and any(abs(e["frame"]-t)<18 for e in plan["events"])):
@@ -79,18 +84,18 @@ def adapt(plan,layout,graphics=True,explicit=False):
             if end<=t:
                 continue
             if "shape" in row:
-                plan["callouts"].append(dict(frame=t,end=end,**{k:row[k] for k in ("shape","entry","slot","color")}))
+                plan["callouts"].append(dict(frame=t,end=end,from_template=True,**{k:row[k] for k in ("shape","entry","slot","color")}))
             elif "card" in row:
-                slots.append(dict(frame=t,end=end,**{k:row[k] for k in ("category","palette","card")}))
+                slots.append(dict(frame=t,end=end,from_template=True,**{k:row[k] for k in ("category","palette","card")}))
     for index,lane in enumerate(layout["tracks"]):
         for row in lane["clips"]:
             length=seconds*(row["until"]-row["at"])
-            clip={k:row[k] for k in (*tracks.FIELDS,"protect","blend") if k in row}
+            clip={k:row[k] for k in (*tracks.FIELDS,"protect","blend","placement","fade","auto_place") if k in row}
             clip.update(start=seconds*row["at"],length=length,offset=0,keys=[[k[0]*length,*k[1:]] for k in row["keys"]])
             slots.append(dict(kind=lane["kind"],clip=clip,group=index,off=lane.get("off",False),lock=lane.get("lock",False)))
     for row in layout["cutaways"]:
         if "until" in row:
-            slots.append(dict(kind="Video",clip=dict(start=seconds*row["at"],offset=0,
+            slots.append(dict(kind="Video",clip=dict(start=seconds*row["at"],offset=0,placement=row.get("placement","auto"),
                          length=seconds*(row["until"]-row["at"]))))
     plan["template_slots"]=slots
     return len(slots)
@@ -105,7 +110,7 @@ def fill_media(plan,slot,name):
         from uuid import uuid4
         index=len(lanes)
         lane=dict(kind=slot["kind"],clips=[],off=slot.get("off",False),lock=slot.get("lock",False),template_id=uuid4().hex)
-    lane["clips"].append(dict(slot["clip"],path=name))
+    lane["clips"].append(dict(slot["clip"],path=name,from_template=True))
     tracks.validate([lane])
     lanes[index:index+1]=[lane]
     if "group" in slot:

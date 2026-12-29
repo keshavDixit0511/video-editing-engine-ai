@@ -19,6 +19,7 @@ def arguments(commands):
     for name,values in (("preset",creative.PROFILES),("motion",creative.MOTIONS),
                         ("grade",creative.GRADES),("font",creative.FONTS)):
         p.add_argument("--"+name,choices=["auto",*values],default="auto")
+    p.add_argument("--platform",choices=["auto","reels","shorts","tiktok"],help="caption safe area")
     p.add_argument("--fps",choices=["source", *map(str,RATES)],help="export frame rate (default 30)")
     p.add_argument("--width",type=int,choices=SIZES,help="portrait export width, default 1080")
     p.add_argument("--start",type=float,default=0,help="source offset in seconds")

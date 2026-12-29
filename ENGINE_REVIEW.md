@@ -1,5 +1,15 @@
 # Reels Studio engineering review
 
+## 2.1 release candidate
+
+Run `python -m unittest discover`, `python studio.py --check` and `python verify_exports.py` with the configured Python environment. The export script uses temporary files. It checks pixels in a decoded 1080p, 120 fps MP4 and verifies that single-frame captions appear only at zero-based frames 31, 60 and 90. It then renders 56 short synthetic cases. Most are previews. The matrix includes seven full-size outputs and checks subtitle content separately from compositor coverage.
+
+The six regression cases in `test_release21.py` cover caption boundaries, FPS changes, source cuts, quiet speech, template replacement and missing caption coverage. Additional cases cover mains hum, audio extensions, section timing, caption margins, low-memory thread limits and fractional cuts.
+
+The multitrack stress fixture uses a repeated practice recording. A 59.73-second 1080p export produced 1,792 decoded frames with no reported audio duration offset. This checks stream timing, not speech alignment or artistic quality. The renderer reported 935 MiB peak sampled process memory and 350 MiB minimum free system memory during this run. Avoid concurrent large exports on a low-memory machine.
+
+Before a stable release, review consented recordings in English, Hindi and mixed speech. Check whispered openings, negations, frequent gestures, low light, variable frame rates, multitake dialogue and captions on the destination app. Verify the complete online setup on a clean Windows machine in addition to the offline payload, upgrade and rollback tests.
+
 ## Scope
 
 The audit followed the Windows launchers and desktop editor through media selection, speech and camera analysis, reference scoring, timeline construction, audio mixing, portrait rendering, export checks and template reuse. It also covered the separate Hyperframes narration workflow, local model setup, dependencies, guides and tests. The desktop studio, narration commands and standalone subtitles share one local speech backend. Edge TTS remains optional for generated voices.

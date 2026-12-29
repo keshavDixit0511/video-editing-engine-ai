@@ -13,7 +13,7 @@ FIELDS=(
     "focus current previous last_probe seen probes mask_frames misses hairline hide mask mask_input",
     "gray boxes last missing lost detections",
     "gray box failures",
-    "name_center group coords adjustments hidden unstable checked history",
+    "name_center group coords adjustments hidden unstable checked history coverage",
     "count hidden_cards",
     "gray offset last angle",
 )
@@ -167,3 +167,49 @@ class Segments:
             self.root.rmdir()
         except OSError:
             pass
+
+
+def picture_key(plan,style,take,start,folder,observations,encoder):
+    """Include picture dependencies, exclude independent sound controls."""
+    visual={k:v for k,v in plan.items() if k not in {"channels","base_volume","audio_notes","track_notes",
+            "allow_silence","normalization","hum_hz","tracks","music_offset","template_slots","waveform"}}
+    visual["tracks"]=[lane for lane in plan.get("tracks",[]) if lane["kind"]=="Video" and not lane.get("off")]
+    files=[Path(take),Path(__file__).parent/"Brand assets"/"logo.png"]
+    files.extend(folder/s["asset"] for s in plan["cutaways"])
+    files.extend(Path(c["path"]) for lane in visual["tracks"] for c in lane["clips"])
+    files.extend(sorted(Path(__file__).parent.glob("*.py")))
+    stamps=[(str(p),p.stat().st_size,p.stat().st_mtime_ns) for p in files if p.is_file()]
+    data=json.dumps([stamps,start,visual,style,observations,encoder],sort_keys=True,default=str)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def reuse_picture(work,key,audio_hash):
+    """Reuse the last verified export only for a changed soundtrack."""
+    try:
+        saved=json.loads((work.parent/"last-picture.json").read_text("utf8"))
+        if saved["picture_key"]!=key or saved["audio_hash"]==audio_hash:
+            return None
+        folder=(work.parent.parent/"export").resolve()
+        video=(folder/saved["file"]).resolve()
+        if video.parent!=folder or video.suffix!=".mp4" or digest(video)!=saved["sha256"]:
+            return None
+        subprocess.run(["ffmpeg","-v","error","-nostdin","-y","-i",str(video),"-i","mix.wav",
+                        "-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-b:a","160k",
+                        "-movflags","+faststart","short.mp4"],cwd=work,check=True)
+        return dict(saved["stats"],reused_video=True,resumed_frames=0)
+    except (OSError,KeyError,TypeError,ValueError,subprocess.CalledProcessError):
+        return None
+
+
+def remember_picture(root,label):
+    try:
+        path=root/"export"/(label+".mp4")
+        data=json.loads(path.with_suffix(".edit.json").read_text("utf8"))
+        stats=data["checks"]
+        if not stats["full_decode"] or stats["issues"] or not stats.get("picture_key"):
+            return
+        record=dict(file=path.name,sha256=digest(path),picture_key=stats["picture_key"],
+                    audio_hash=stats["audio_hash"],stats=stats)
+        atomic(root/".work"/"last-picture.json",json.dumps(record).encode())
+    except (KeyError,OSError,ValueError):
+        pass

@@ -27,6 +27,19 @@ def value(clip,t):
     return base
 
 
+def split_audio(clip,lead,tail,duration,source_end):
+    """Extract synced clip audio with pre-roll or post-roll."""
+    if lead<0 or tail<0 or lead+tail<=0:
+        raise ValueError("Choose a positive lead or tail.")
+    start=clip["start"]-lead
+    offset=clip["offset"]-lead
+    length=clip["length"]+lead+tail
+    if min(start,offset)<0 or start+length>duration+.00001 or offset+length>source_end+.00001:
+        raise ValueError("Trim the video first to leave room in the source and reel.")
+    return dict(kind="Audio",clips=[dict(path=clip["path"],start=start,offset=offset,
+                                         length=length,level=100,fade=.012)])
+
+
 def split(clip,t):
     """Preserve media and automation continuity on both sides of the split."""
     if not 0<t<clip["length"]:
@@ -94,6 +107,10 @@ def audio(plan,path):
             while block:=proc.stdout.read(RATE*8):
                 data=np.frombuffer(block,"<f4").reshape(-1,2)[:max(0,stop-i)]
                 gain_curve=np.interp((np.arange(len(data))+i-start)/RATE,times,levels)
+                if clip.get("fade",0)>0:
+                    fade=max(1,round(clip["fade"]*RATE))
+                    pos=np.arange(len(data))+i
+                    gain_curve*=np.minimum(1,np.minimum(pos-start,stop-1-pos)/fade)
                 sound[i:i+len(data)]+=data*(gain_curve[:,None]*327.68)
                 i+=len(data)
             if proc.wait() or i==start:
@@ -150,6 +167,8 @@ class Layers:
                 skip=max(0,round((clip["start"]+t)*float(self.rate))-math.ceil(clip["start"]*float(self.rate)-1e-7))
                 vf=(f"fps={self.rate},trim=start_frame={skip},setpts=PTS-STARTPTS,scale={w}:{h}:"
                     f"force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}:exact=1")
+                if clip.get("placement")=="frame":
+                    vf=vf.split("scale=")[0]+f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos"
                 cmd=["ffmpeg","-nostdin","-v","error","-threads","2","-filter_threads","2","-ss",str(clip["offset"]),
                      "-i",str(path),"-an","-vf",vf,"-fps_mode","passthrough","-f","rawvideo","-pix_fmt","bgra","pipe:1"]
                 self.open[i]=(subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL),None,(h,w,4))
@@ -166,10 +185,11 @@ class Layers:
                 self.open[i]=(proc,pic,shape)
         return pic
 
-    def paint(self,frame,index):
+    def paint(self,frame,index,obstacles=None):
         sec=index/float(self.rate)
         height,width=frame.shape[:2]
         occupied=[]
+        self.drawn=[]
         for i,clip in enumerate(self.clips):
             t=sec-clip["start"]
             if not -1e-8<=t<clip["length"]-1e-8:
@@ -178,6 +198,18 @@ class Layers:
                 continue
             pic=self.read(i,clip,max(0,t),width,height)
             x,y,w,h,level=value(clip,max(0,t))
+            if clip.get("auto_place") and not clip.get("keys") and obstacles and w<=60 and h<=40:
+                from safe_type import overlap
+                blocked=obstacles()+occupied
+                options=[(x,y),(7,56),(86-w,56),(7,13),(86-w,13)]
+                def bounds(pos,w=w,h=h):
+                    left,top=pos
+                    return (left*10.8,top*19.2,(left+w)*10.8,(top+h)*19.2)
+                position=next((p for p in options if min(p)>=0 and p[0]+w<=100 and p[1]+h<=100
+                               and not any(overlap(bounds(p),box) for box in blocked)),None)
+                if position is None:
+                    continue
+                x,y=position
             l,r=round(x*width/100),round((x+w)*width/100)
             a,b=round(y*height/100),round((y+h)*height/100)
             if level<=0 or l>=r or a>=b:
@@ -186,9 +218,20 @@ class Layers:
                 occupied.append((round(x*10.8),round(y*19.2),round((x+w)*10.8),round((y+h)*19.2)))
             dest=frame[a:b,l:r]
             sh,sw=pic.shape[:2]
+            if clip.get("placement")=="frame":
+                fit=min((r-l)/sw,(b-a)/sh)*.88
+                tw,th=max(1,round(sw*fit)),max(1,round(sh*fit))
+                l+=(r-l-tw)//2
+                a+=(b-a-th)//2
+                r,b=l+tw,a+th
+                dest=frame[a:b,l:r]
             ratio=min(sw/(r-l),sh/(b-a))
             dx,dy=int((sw-ratio*(r-l))/2),int((sh-ratio*(b-a))/2)
             tile=cv2.resize(pic[dy:sh-dy,dx:sw-dx],(r-l,b-a),interpolation=cv2.INTER_AREA if ratio>1 else cv2.INTER_LINEAR)
+            alpha_bounds=cv2.minMaxLoc(tile[:,:,3])[:2] if tile.shape[2]==4 else (255,255)
+            if alpha_bounds[1]==0:
+                continue
+            self.drawn.append(i)
             src=tile[:,:,:3]
             mode=clip.get("blend")
             if mode=="Multiply":
@@ -197,7 +240,7 @@ class Layers:
                 src=255-cv2.multiply(255-src,255-dest,scale=1/255)
             elif mode=="Add":
                 src=cv2.add(src,dest)
-            if tile.shape[2]==4 and cv2.minMaxLoc(tile[:,:,3])[0]<255:
+            if alpha_bounds[0]<255:
                 alpha=tile[:,:,3].astype(np.float32)*(level/25500)
                 cv2.blendLinear(src,dest,alpha,1-alpha,dst=dest)
             else:

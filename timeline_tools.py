@@ -45,8 +45,10 @@ def cue(plan,seconds,length,text):
     if not length>0:
         raise ValueError("Caption duration must be positive.")
     count=max(1,round(length*rate))
-    a=clock.original(plan,float(first/rate))
-    b=min(plan["frames"],clock.original(plan,float((first+count)/rate)))
+    def boundary(index):
+        return round(clock.original(plan,float(index/rate)),8)
+    a=boundary(first)
+    b=min(plan["frames"],boundary(first+count))
     if b<=a or any(c["frame"]<b-1e-7 and c["end"]>a+1e-7 for c in plan["captions"]):
         raise ValueError("Choose an empty range on the caption track.")
     item=dict(frame=a,end=b,text=text,exact=True,y=.68,words=[dict(start=a,end=b,word=text)])
@@ -92,6 +94,7 @@ class Timeline:
             return
         dest.append(self.last)
         ui.data=json.loads(zlib.decompress(source.pop()))
+        ui.fps_changed()
         ui.edited("Redone." if redo else "Undone.",False)
 
     def recover(self):

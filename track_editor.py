@@ -134,6 +134,29 @@ def open_editor(ui):
             lanes[lane][key]=not lanes[lane].get(key)
             draw()
 
+    def bridge():
+        from tkinter import simpledialog
+        import quality
+        import subprocess
+        if not selected or lanes[lane]["kind"]!="Video" or Path(selected["path"]).suffix.lower() not in tracks.MOVIES:
+            messagebox.showinfo("J / L cut","Select a video clip with sound first.",parent=pop)
+            return
+        value=simpledialog.askfloat("J / L cut","Audio extension in seconds. Negative starts earlier (J), positive ends later (L).",
+                                    parent=pop,initialvalue=-.3,minvalue=-30,maxvalue=30)
+        if value is None:
+            return
+        try:
+            _,audio=quality.probe(Path(selected["path"]))
+            if not audio:
+                raise ValueError("This clip has no audio.")
+            extra=tracks.split_audio(selected,max(0,-value),max(0,value),duration,float(audio.get("duration",0)))
+        except (OSError,ValueError,SystemExit,subprocess.CalledProcessError) as error:
+            messagebox.showerror("J / L cut",str(error),parent=pop)
+            return
+        lanes.append(extra)
+        draw()
+        canvas.yview_moveto(1)
+
     def change(action):
         nonlocal selected,lane
         if not lanes or lanes[lane].get("lock"):
@@ -199,6 +222,8 @@ def open_editor(ui):
             nonlocal selected
             try:
                 candidate=dict(item,**{k:float(v.get()) for k,v in fields.items()},keys=[],blend=mode.get(),protect=protect.get())
+                if any(abs(item.get(k,0)-candidate[k])>1e-6 for k in ("x","y","width","height") if k in fields):
+                    candidate.pop("auto_place",None)
                 for line in keys.get("1.0","end").splitlines():
                     if line.strip():
                         row=[float(v) for v in line.split(",")]
@@ -239,6 +264,7 @@ def open_editor(ui):
     button(top,"Remove lane",lambda:change("remove lane"))
     for action in ("add","edit","split","duplicate","delete"):
         button(tools,action.title()+" clip",lambda a=action:change(a))
+    button(tools,"J / L cut",bridge)
     button(bottom,"Save tracks",commit)
     button(bottom,"Cancel",pop.destroy)
     canvas.bind("<Configure>",draw)

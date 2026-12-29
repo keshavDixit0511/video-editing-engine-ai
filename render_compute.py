@@ -7,6 +7,15 @@ import numpy as np
 import psutil
 
 
+def resources(width):
+    """Reserve memory for the UI and limit simultaneous 4K frame buffers."""
+    cores=psutil.cpu_count(logical=True) or 4
+    free=psutil.virtual_memory().available
+    tight=free<max(1500*2**20,width*(width*16//9)*100)
+    limit=max(1,min(2 if tight else 6,cores//2))
+    return dict(threads=limit,low_memory=tight)
+
+
 def decoder(cmd):
     """Choose CUDA only when a sample matches the software output byte for byte."""
     gpu=cmd.copy()

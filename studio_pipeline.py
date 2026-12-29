@@ -122,7 +122,7 @@ def render_view(plan,notes):
             changed.add(line["frame"])
             for w in before:
                 if (render_clock.shifted(plan,w["end"])-render_clock.shifted(plan,w["start"])<=1e-7
-                    and re.search(r"(?<!\w)(?:no|never|not|without|cannot|नहीं|मत|नही|nahi|nahin)(?!\w)|n['’]t\b|\d",w["word"],re.I)):
+                    and tl.sensitive(w["word"])):
                     t=render_clock.shifted(plan,w["start"])/30
                     notes.append(f"Check meaning at {t:.3f}s. Frame cut removed “{w['word'].strip()}”.")
         if not kept:
@@ -216,6 +216,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
         whole=[(math.ceil(a*tl.FPS)/tl.FPS,math.floor(b*tl.FPS)/tl.FPS) for a,b in cuts]
         spans,words,changes,review,story=decisions.editorial(audio,transcript,observations,args.seconds,
             whole,args.keep_retakes or model_free,args.best,args.tight and not model_free)
+        if args.start and not model_free and words:
+            review.append([0,"Check the first word. Speech recognition starts at the selected time."])
         if fixes:
             for w in words:
                 w["word"]=re.sub(r"[\w\u0900-\u097f]+",lambda m:fixes.get(m[0].casefold(),m[0]),w["word"])
@@ -232,6 +234,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
                         sum(r.get("onset_rate",0) for r in style["measurements"])/len(style["measurements"]))
         music,beats=short_sound.choose(ROOT,args.music,seconds,style["shot"],reference_rate)
         offset,beats=short_sound.align(beats,spans)
+        if refs:
+            style["sections"]=reference_library.sections(style,words,seconds)
         plan=decisions.arrange(words,spans,style,observations,beats,not args.no_titles)
         plan["frame_cuts"]=render_clock.manual_edges(spans,cuts)
         plan["model_free"]=model_free
@@ -278,6 +282,9 @@ def process(args,work,report,refs,cuts,fixes,meter):
     plan["pad_samples"]=len(audio)*tl.STEP-samples if plan["spans"] and plan["spans"][-1][1]==len(audio) else 0
     if plan.get("grade") and report["recipe"].get("controls",{}).get("polish"):
         plan["grade"]["light_keys"]=director_fx.shot_light(plan["spans"],observations,style.get("grade_amount",1))
+    plan["platform"]=getattr(args,"platform",None) or plan.get("platform","auto")
+    if plan["platform"] not in ("auto","reels","shorts","tiktok"):
+        raise SystemExit("Unknown caption safe area.")
     plan["channels"]=channels
     plan["allow_silence"]=silent and not music
     validate(plan,style,audio,args.broll)
@@ -326,11 +333,18 @@ def process(args,work,report,refs,cuts,fixes,meter):
         plan.pop("track_notes",None)
         tracks.audio(plan,work/"mix.wav")
         tiles=short_type.captions(work,groups,style,duration,plan["captions"],plan.get("lower_third"),plan)
-        titles=short_type.title_masks(work,style,plan["titles"],plan["render_size"][0])
+        import render_resume
         attempt=quality.encoder(args.cpu)
+        stats=segments=None
+        if not args.preview:
+            audio_hash=render_resume.digest(work/"mix.wav")
+            key=render_resume.picture_key(plan,style,take,args.start,args.broll,observations,attempt)
+            stats=render_resume.reuse_picture(work,key,audio_hash)
+        if stats is None:
+            titles=short_type.title_masks(work,style,plan["titles"],plan["render_size"][0])
         repaired=False
         resumed=0
-        while True:
+        while stats is None:
             fx=director_fx.Effects(plan,args.broll,style,observations)
             print("Rendering with",attempt,flush=True)
             try:
@@ -345,6 +359,7 @@ def process(args,work,report,refs,cuts,fixes,meter):
                         segments.clear()
                     plan.setdefault("caption_anchors",{}).update(corrections)
                     print("Stabilizing caption placement across the shot",flush=True)
+                    stats=None
                     repaired=True
                     continue
                 stats["layout_retries"]=int(repaired)
@@ -354,8 +369,12 @@ def process(args,work,report,refs,cuts,fixes,meter):
                     raise SystemExit("Software encoding failed. Check disk space and FFmpeg.")
                 attempt="cpu"
                 print("Hardware encoder stopped. Retrying with software encoding.",flush=True)
+        if not args.preview:
+            stats["audio_hash"]=audio_hash
+            stats["picture_key"]=render_resume.picture_key(plan,style,take,args.start,args.broll,observations,attempt)
         target=work/"short.mp4"
         stats.update(quality.verify(target,plan,args.preview))
+        stats["issues"].extend(quality.coverage_issues(plan,stats.get("coverage",{})))
         stats["issues"].extend(dict.fromkeys(plan.get("track_notes",[])))
         stats["issues"].extend(plan.get("audio_notes",[]))
         if segments:
@@ -382,6 +401,7 @@ def process(args,work,report,refs,cuts,fixes,meter):
         stats["issues"].extend(note for note in report["graphics_notes"] if note.startswith("Check meaning"))
         stats["normalization"]=plan["normalization"]
         stats["channels"]=plan["channels"]
+        stats["hum_hz"]=plan.get("hum_hz")
         stats["issues"]=list(dict.fromkeys(stats["issues"]))
         report["checks"]=stats
         sheet=work/"review.jpg"

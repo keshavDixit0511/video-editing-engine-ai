@@ -80,6 +80,22 @@ def write(path,audio):
         f.writeframes(np.int16(np.clip(audio,-.98,.98)*32767))
 
 
+def hum_frequency(dry):
+    """Require a persistent narrow mains peak across separate windows."""
+    if len(dry)<3*FPS:
+        return None
+    counts={50:0,60:0}
+    window=np.hanning(RATE)
+    for start in np.linspace(0,len(dry)-FPS,5,dtype=int):
+        chunk=dry[start:start+FPS].reshape(RATE,-1).mean(axis=1)
+        power=np.abs(np.fft.rfft(chunk*window))/RATE
+        for hz in counts:
+            neighbors=np.r_[power[hz-9:hz-2],power[hz+3:hz+10]]
+            if power[hz]>max(12,10*np.median(neighbors)):
+                counts[hz]+=1
+    return next((hz for hz,n in counts.items() if n>=4),None)
+
+
 def dialogue(work,decision,clean):
     frames=decision["frames"]
     channels=decision.get("channels",1)
@@ -87,8 +103,12 @@ def dialogue(work,decision,clean):
     dry=read_audio(work/"edit.wav")
     if not dry.any():
         return np.zeros((frames*STEP,channels),np.float32)
+    hum=hum_frequency(dry) if clean else None
     del dry
     filters="highpass=f=70"
+    if hum:
+        filters+=f",equalizer=f={hum}:t=q:w=18:g=-12"
+        decision["hum_hz"]=hum
     if clean:
         filters+=",afftdn=nr=8:nf=-42:tn=1,agate=threshold=0.010:ratio=1.6:range=0.4:attack=6:release=160,equalizer=f=3050:t=q:w=1.3:g=1.5"
         filters+=",deesser=i=0.16:m=0.28,acompressor=threshold=0.17:ratio=1.6:attack=12:release=140"
@@ -125,6 +145,7 @@ def dialogue(work,decision,clean):
 
 def mix(root,work,decision,music,level,clean,sfx):
     decision.pop("audio_notes",None)
+    decision.pop("hum_hz",None)
     decision["normalization"]="silent"
     voice=dialogue(work,decision,clean)
     cuts=clock.all_cuts(decision)

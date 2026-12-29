@@ -18,6 +18,7 @@ def timestamp(parts):
 def subtitles(take, start, duration):
     path = take.with_suffix(".srt")
     segments = []
+    trimmed=[]
     if path.is_file():
         try:
             data = path.read_text("utf-8-sig").strip()
@@ -44,11 +45,13 @@ def subtitles(take, start, duration):
             for j, part in enumerate(parts):
                 low = max(0, a + j*step - start)
                 high = min(duration, a + (j+1)*step - start)
+                if a+j*step<start-1e-7 and a+(j+1)*step>start+1e-7:
+                    trimmed.append(part)
                 if low < high:
                     words.append(dict(word=" "+part, start=low, end=high, cue=i))
             if words:
                 segments.append(dict(words=words, text="".join(w["word"] for w in words)))
-    return dict(manual=True, segments=segments, text="".join(s["text"] for s in segments).strip())
+    return dict(manual=True, trimmed=trimmed, segments=segments, text="".join(s["text"] for s in segments).strip())
 
 
 def measure(take, start, duration):

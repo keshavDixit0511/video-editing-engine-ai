@@ -70,7 +70,14 @@ def layout(parts,font,size):
     split=None
     longest=measure(parts)
     if longest*size>806 and len(parts)>1:
-        longest,split=min((max(measure(parts[:j]),measure(parts[j:])),j) for j in range(1,len(parts)))
+        choices=[]
+        for j in range(1,len(parts)):
+            left,right=measure(parts[:j]),measure(parts[j:])
+            pair=parts[j-1][-1:].isdigit() and parts[j].lower().strip(".,!?।") in {"%","kg","km","fps","ms","seconds","लाख","करोड़","प्रतिशत"}
+            dangling=parts[j-1].lower() in {"a","an","the","of","and","to","for","और","का","के"}
+            cost=max(left,right)+.12*abs(left-right)+1.5*pair+.45*dangling
+            choices.append((cost,max(left,right),j))
+        _,longest,split=min(choices)
     size=min(size,int(806/max(.01,longest)))
     if size<32:
         raise SystemExit("A caption is too long for two lines. Shorten it or split the phrase.")

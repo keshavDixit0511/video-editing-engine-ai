@@ -85,7 +85,8 @@ def apply(data,kind,choice,seconds,label="",media=()):
         lanes=[]
         for path,(x,y,w,h) in zip(media,rects):
             clip=dict(path=str(Path(path).resolve()),offset=0,start=seconds,length=min(3,data["output_seconds"]-seconds),
-                      x=x,y=y,width=w,height=h,level=100,protect=bool(lanes and first.startswith("Inset")))
+                      x=x,y=y,width=w,height=h,level=100,protect=bool(lanes and first.startswith("Inset")),
+                      auto_place=bool(lanes and first.startswith("Inset")))
             lanes.append(dict(kind="Video",clips=[clip]))
         tracks.validate(lanes)
         plan.setdefault("tracks",[]).extend(lanes)
@@ -277,7 +278,8 @@ def polish(plan,style,observations):
             candidates.append((strength,beat if onbeat else t,onbeat))
     count=0
     for _score,t,beat in sorted(candidates,reverse=True):
-        spacing=max(26,interval*rhythm[count%len(rhythm)]*.85)
+        local=next((row["shot"]*30 for row in style.get("sections",[]) if row["frame"]<=t<row["end"]),interval)
+        spacing=max(26,local*rhythm[count%len(rhythm)]*.85)
         if any(abs(ev["frame"]-t)<spacing for ev in events):
             continue
         if any(a<=t<b for a,b in busy):

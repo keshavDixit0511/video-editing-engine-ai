@@ -307,14 +307,16 @@ class Effects:
             return round(n*scale)
         def free(box):
             return not any(overlap(box,b) for b in faces+self.occupied)
+        self.drawn=[]
         if not shot:
-            for call in self.plan["callouts"]:
+            for number,call in enumerate(self.plan["callouts"]):
                 age=i-call["frame"]
                 if "card" in call:
                     if 0<=age and i<call["end"]:
                         from presets import paint
                         box=paint(frame,call,i,free)
                         if box:
+                            self.drawn.append(number)
                             self.occupied.append(box)
                         else:
                             self.hidden_cards=getattr(self,"hidden_cards",0)+1
@@ -325,8 +327,10 @@ class Effects:
                     from accents import draw
                     box=draw(frame,call,age,self.hue,free)
                     if box:
+                        self.drawn.append(number)
                         self.occupied.append(box)
                     continue
+                previous=len(self.occupied)
                 anchor=interpolate(self.samples,source) or call["anchor"]
                 x=int(np.clip(anchor[0]*1080,140,885))
                 y=int(np.clip(anchor[1]*1920-120,300,1420))
@@ -363,6 +367,8 @@ class Effects:
                         theta=-2.5+k*.47
                         vec=np.array([np.cos(theta),np.sin(theta)])
                         cv2.line(frame,pt(*([x,y]+vec*28)),pt(*([x,y]+vec*(28+52*u))),self.hue,px(8),cv2.LINE_AA)
+                if len(self.occupied)>previous:
+                    self.drawn.append(number)
         # Keep a fixed alternative brand position for the whole reel if a title occupies the top.
         if self.logo is not None:
             h,w=self.logo.shape[:2]

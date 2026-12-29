@@ -210,6 +210,9 @@ def main():
             dest = out / (label + ext)
             path.rename(dest)
             print(dest)
+        if args.task=="edit" and not args.plan_only and not args.preview:
+            from render_resume import remember_picture
+            remember_picture(ROOT,label)
         if args.task=="edit" and not args.plan_only and not args.preview and not args.no_archive:
             from reference_library import save_final
             try:

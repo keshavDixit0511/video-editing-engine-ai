@@ -247,3 +247,44 @@ def select(items,words,seconds,observations):
     result["reference_count"]=len(items)
     result["speech_words_per_second"]=round(speed,2)
     return result
+
+
+def sections(style,words,seconds):
+    """Choose pacing and motion within the selected palette of references."""
+    refs=style.get("measurements",[])
+    if len(refs)<2 or seconds<4:
+        return []
+    end=round(seconds*30)
+    bounds=[0]
+    names=["Hook","Body","Close"]
+    opening=min(105,end//4)
+    for goal in (opening,end-min(135,end//4)):
+        possible=[w["start"] for w in words if abs(w["start"]-goal)<=min(18,end//15)]
+        bounds.append(min(possible,key=lambda t:abs(t-goal),default=goal))
+    if end>=600:
+        names.insert(2,"Development")
+        bounds.insert(2,end//2)
+    bounds.append(end)
+    result=[]
+    for name,a,b in zip(names,bounds,bounds[1:]):
+        local=[w for w in words if a<=w["start"]<b]
+        speed=len(local)*30/(b-a) if words else 2.4
+        emphatic=any("?" in w["word"] or "!" in w["word"] for w in local)
+        desired=min(4.5,max(1.1,6.3/max(1,speed)))
+        desired*=dict(Hook=.72,Body=1.1,Development=.9,Close=1.24)[name]
+        energy=min(1,speed/5+.15*emphatic+.2*(name=="Hook"))
+        def score(p,desired=desired,energy=energy):
+            return abs(p["shot"]-desired)+.7*abs(min(1,p["motion"]/19)-energy)
+        ref=min(refs,key=score)
+        rhythm=[t for t in ref.get("cuts",[]) if 0<t<ref["seconds"]]
+        edges=[0,*sorted(rhythm),ref["seconds"]]
+        gaps=[y-x for x,y in zip(edges,edges[1:]) if .4<y-x<10]
+        cadence=median(gaps) if gaps else ref["shot"]
+        shot=max(.8,min(5,style["shot"]*max(.6,min(1.5,(cadence+desired)/(2*max(1,ref["shot"]))))))
+        transition="whip" if ref.get("slide",0)>.07 and energy>.65 else style["transition"]
+        if name=="Close" and energy<.75:
+            transition="match"
+        result.append(dict(name=name,frame=a,end=b,reference=ref["reference"],shot=round(shot,3),
+                           transition=transition,punch=round(min(.14,.5*(style["punch"]+ref.get("zoom",0))),3),
+                           why=f"{speed:.1f} words/s" if words else "Visual pace without subtitles"))
+    return result

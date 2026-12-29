@@ -217,3 +217,48 @@ def first_collision(plan,clip,end):
         rect=(x*10.8,y*19.2,(x+w)*10.8,(y+h)*19.2)
         if any(overlap(rect,box) for box in fixed) or (keys and overlap(rect,key_value(keys,original(plan,t),[]))):
             return t
+
+
+def coverage_issues(plan,drawn):
+    """Compare independent scheduled frame ranges with compositor observations."""
+    from bisect import bisect_left
+    from render_clock import schedule,presentation_frame
+    import tracks
+    ticks=[row[1] for row in schedule(plan)]
+    rate=float(Fraction(plan["render_rate"]))
+    issues=[]
+    def compare(name,first,last):
+        if last<=first:
+            return
+        count,start,end=drawn.get(name,[0,-1,-1])
+        if (count,start,end)!=(last-first,first,last-1):
+            issues.append(f"{name} at {first/rate:.3f}s drawn on {count} of {last-first} expected frames. Check timing or obstruction.")
+    def check(name,a,b):
+        compare(name,bisect_left(ticks,round(a,8)),bisect_left(ticks,round(b,8)))
+    lines=plan.get("captions",[])
+    for i,c in enumerate(lines):
+        end=c["end"]+(0 if c.get("exact") else 6)
+        if i+1<len(lines):
+            end=min(end,lines[i+1]["frame"])
+        compare(f"Caption {i+1}",presentation_frame(plan,c["frame"]),presentation_frame(plan,end))
+    for key,label in [("titles","Title"),("cutaways","Insert"),("callouts","Graphic")]:
+        for i,c in enumerate(plan.get(key,[])):
+            end=c.get("end",c["frame"]+29)
+            if key=="callouts" and "card" not in c:
+                end=min(end,c["frame"]+29)
+            check(f"{label} {i+1}",c["frame"],end)
+    if plan.get("lower_third"):
+        c=plan["lower_third"]
+        check("Speaker",c["frame"],c["end"])
+    for i,c in enumerate(tracks.active(plan,"Video")):
+        import math
+        first=max(0,math.ceil((c["start"]-1e-8)*rate))
+        last=min(len(ticks),math.ceil((c["start"]+c["length"]-1e-8)*rate))
+        name=f"Overlay {i+1}"
+        if c.get("keys"):
+            indices=[n for n in range(first,last) if tracks.value(c,max(0,n/rate-c["start"]))[-1]>0]
+            if indices and drawn.get(name)!=[len(indices),indices[0],indices[-1]]:
+                issues.append(f"{name} coverage differs from its opacity keys. Check Tracks.")
+        elif c.get("level",100)>0:
+            compare(name,first,last)
+    return issues

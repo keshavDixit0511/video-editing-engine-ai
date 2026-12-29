@@ -36,7 +36,9 @@ def movement(events,spans,total,profile):
         if t not in pushes:
             positions[t:]=0
             continue
-        target=strength if start<strength*.5 else 0
+        local=next((s for s in profile.get("sections",[]) if s["frame"]<=t<s["end"]),None)
+        power=strength if not local else strength*local["punch"]/max(.001,profile["punch"])
+        target=power if start<power*.5 else 0
         count=min(total-t,{"impact":8,"clean":21}.get(profile.get("look"),15))
         if count<=0:
             continue
@@ -235,7 +237,9 @@ def prefetched(pipe,indices,w,h,pool):
 
 
 def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview,tiles):
-    cv2.setNumThreads(min(6,max(1,(os.cpu_count() or 6)//2)))
+    budget=render_compute.resources(decision["render_size"][0])
+    threads=budget["threads"]
+    cv2.setNumThreads(threads)
     w,h = dims
     spans, total = decision["spans"], decision["frames"]
     events=[e for e in decision["events"] if not e.get("covered")]
@@ -264,7 +268,7 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
     if interpolate:
         conversion=(f"scale={w}:{h},setsar=1,tpad=stop_mode=clone:stop_duration=0.5,"
                     f"minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1")
-    decode = ["ffmpeg","-v","error","-nostdin","-threads","3","-ss",str(start+first/FPS),"-i",str(source),
+    decode = ["ffmpeg","-v","error","-nostdin","-threads",str(min(3,threads)),"-ss",str(start+first/FPS),"-i",str(source),
               "-an","-vf",conversion+select,"-fps_mode","passthrough",
               "-frames:v",str(needed),"-f","rawvideo","-pix_fmt","bgr24","pipe:1"]
     canvas=tuple(decision["render_size"]) if decision["render_size"][0]>1080 else (W,H)
@@ -274,8 +278,8 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
         filters.append("scale=720:1280:flags=area")
     filters.append("format=yuv420p")
     codec=(["-c:v","h264_nvenc","-preset","p4","-rc","vbr","-cq","21","-b:v","0"]
-           if encoder=="nvenc" else ["-c:v","libx264","-crf","18","-preset","veryfast","-threads","4"])
-    encode = ["ffmpeg","-y","-v","error","-nostdin","-filter_threads","3","-f","rawvideo","-s",size,"-r",str(rate),
+           if encoder=="nvenc" else ["-c:v","libx264","-crf","18","-preset","veryfast","-threads",str(min(4,threads))])
+    encode = ["ffmpeg","-y","-v","error","-nostdin","-filter_threads",str(min(3,threads)),"-f","rawvideo","-s",size,"-r",str(rate),
               "-pix_fmt","bgr24","-i","pipe:0","-i","mix.wav","-vf",",".join(filters),
               *codec,
               "-c:a","aac","-b:a","160k","-movflags","+faststart","short.mp4"]
@@ -308,6 +312,7 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
         tracking=FaceTrack(detect)
         region=RegionTracker(decision.get("track_keys",[]))
         text=Captions(ctx,work,tiles,decision,style)
+        title_ids={item["frame"]:j+1 for j,item in enumerate(decision["titles"])}
         begin=0
         if segments:
             segments.lock(ctx)
@@ -350,12 +355,28 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                 for at,mask,end in titles:
                     if at<=t<end:
                         camera.layer(frame,mask,t-at,head,end-at,jump)
+                        if camera.title_box:
+                            text.mark(f"Title {title_ids[at]}",i)
                         break
                 shot=next((s for s in decision["cutaways"] if s["frame"]<=t<s["end"]),None)
+                previous=fx.count
                 frame=fx.apply(frame,t,source_tick,event)
-                overlays=layers.paint(frame,i)
-                faces=tracking.update(frame,t,jump or shot is not last_shot) if face else [(198,304,882,1040)]
-                tracked=region.update(frame,t,jump or shot is not last_shot)
+                if fx.count>previous and shot:
+                    text.mark(f"Insert {decision['cutaways'].index(shot)+1}",i)
+                reset=jump or shot is not last_shot
+                faces=None
+                def obstacles(frame=frame,t=t,reset=reset):
+                    nonlocal faces
+                    if faces is None:
+                        faces=tracking.update(frame,t,reset) if face else [(198,304,882,1040)]
+                    boxes=faces+fx.hand_boxes+decision.get("protected_boxes",[])
+                    if decision.get("area_keys"):
+                        boxes.append(motion.key_value(decision["area_keys"],t,[]))
+                    return boxes
+                overlays=layers.paint(frame,i,obstacles)
+                if faces is None:
+                    faces=tracking.update(frame,t,reset) if face else [(198,304,882,1040)]
+                tracked=region.update(frame,t,reset)
                 last_shot=shot
                 occupied=[camera.title_box] if camera.title_box else []
                 occupied.extend(overlays)
@@ -364,6 +385,10 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                 if decision.get("area_keys"):
                     occupied.append(tuple(round(v) for v in motion.key_value(decision["area_keys"],t,[])))
                 fx.graphics(frame,t,source_tick,faces+occupied,shot)
+                for number in fx.drawn:
+                    text.mark(f"Graphic {number+1}",i)
+                for number in layers.drawn:
+                    text.mark(f"Overlay {number+1}",i)
                 occupied.extend(fx.occupied)
                 text.paint(frame,t,faces,fx.hand_boxes,occupied,i)
                 if preview:
@@ -394,7 +419,7 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
             raise EncodingError("Hardware decoding stopped.")
         if dec.returncode or text.checked!=decision["render_frames"]:
             raise SystemExit("Video assembly failed. No new files exported.")
-    return dict(gpu_operations=sorted(camera.compute.enabled),gpu_comparison=camera.compute.metrics,
+    return dict(resources=budget,coverage=text.coverage,gpu_operations=sorted(camera.compute.enabled),gpu_comparison=camera.compute.metrics,
                 decoder="cuda" if "-hwaccel" in decode else "software",hidden_cards=getattr(fx,"hidden_cards",0),
                 resumed_frames=begin,segments=segments,tracking_stops=region.failures,frames=text.checked,unstable_captions=sorted(text.unstable),corrections=text.corrections(),layout_checks=text.checked,caption_positions=text.adjustments,
                 unplaced_frames=text.hidden,tracking_fallback_frames=tracking.missing,tracking_detections=tracking.detections,

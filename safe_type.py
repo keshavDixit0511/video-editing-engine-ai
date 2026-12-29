@@ -8,20 +8,26 @@ def overlap(a,b):
     return a[0]<b[2] and b[0]<a[2] and a[1]<b[3] and b[1]<a[3]
 
 
-def place(width,height,preferred,blocked,hands=(),previous=None):
+# Conservative layout presets in 1080 x 1920 coordinates, editable across releases.
+MARGINS={"auto":(68,245,926,1500),"reels":(76,260,900,1420),
+         "shorts":(68,230,870,1460),"tiktok":(80,250,850,1380)}
+
+
+def place(width,height,preferred,blocked,hands=(),previous=None,platform="auto"):
     """Prefer the same position across a phrase. Faces are hard exclusions."""
+    left_edge,top_edge,right_edge,bottom_edge=MARGINS[platform]
     target=round(preferred*1920)
     for scale in (1,.88,.76,.65):
         w,h=round(width*scale),round(height*scale)
-        if w>858 or h>460:
+        if w>right_edge-left_edge or h>460:
             continue
-        lo,hi=245+h//2,1500-(h+1)//2
+        lo,hi=top_edge+h//2,bottom_edge-(h+1)//2
         def box(x,y,w=w,h=h):
             left,top=x-w//2,y-h//2
             return left,top,left+w,top+h
         if previous is not None:
             rect=box(*previous)
-            if (rect[0]>=68 and rect[2]<=926 and lo<=previous[1]<=hi
+            if (rect[0]>=left_edge and rect[2]<=right_edge and lo<=previous[1]<=hi
                     and not any(overlap(rect,b) for b in blocked)):
                 return rect
         rows=[min(hi,max(lo,target)),hi,lo,1320,1140,960,760,540]
@@ -31,7 +37,7 @@ def place(width,height,preferred,blocked,hands=(),previous=None):
         for y in rows:
             if not lo<=y<=hi:
                 continue
-            for x in (497,68+w//2,926-(w+1)//2):
+            for x in ((left_edge+right_edge)//2,left_edge+w//2,right_edge-(w+1)//2):
                 rect=box(x,y)
                 if any(overlap(rect,b) for b in blocked):
                     continue
@@ -172,7 +178,10 @@ class Captions:
         self.speaker=plan.get("lower_third")
         self.name=read_tile(self.pipe,self.width) if self.speaker else None
         self.name_center=None
+        from render_clock import presentation_frame
+        self.platform=plan.get("platform","auto")
         self.tiles=tiles
+        self.ranges=[(presentation_frame(plan,row[0]),presentation_frame(plan,row[1])) if row else None for row in tiles]
         self.index=int(bool(self.speaker))-1
         self.history={}
         self.preferred=plan.get("caption_anchors",{})
@@ -182,8 +191,14 @@ class Captions:
         self.unstable=set()
         self.hidden=0
         self.checked=0
+        self.coverage={}
         self.look=style["look"]
         self.motion=style.get("caption_motion","auto")
+
+    def mark(self,name,index):
+        record=self.coverage.setdefault(name,[0,index,index])
+        record[0]+=1
+        record[2]=index
 
     def corrections(self):
         """Find a single stable position over all sampled obstacles for moving cues."""
@@ -194,7 +209,7 @@ class Captions:
             if count<2:
                 continue
             info=self.history[group]
-            rect=place(info["w"],info["h"],info["target"],list(info["blocks"]))
+            rect=place(info["w"],info["h"],info["target"],list(info["blocks"]),platform=getattr(self,"platform","auto"))
             if rect and rect[2]-rect[0]>=info["w"]-1:
                 anchor=[(rect[0]+rect[2])//2,(rect[1]+rect[3])//2]
                 if self.preferred.get(str(group))!=anchor:
@@ -204,10 +219,10 @@ class Captions:
     def paint(self,frame,t,faces,hands,occupied,index):
         self.checked+=1
         blocked=faces+occupied
-        while self.index+1<len(self.tiles) and t>=self.tiles[self.index+1][0]:
+        while self.index+1<len(self.tiles) and index>=self.ranges[self.index+1][0]:
             self.index+=1
             self.tile=read_tile(self.pipe,self.width)
-        if self.index>=0 and self.tiles[self.index] and t<self.tiles[self.index][1]:
+        if self.index>=0 and self.tiles[self.index] and index<self.ranges[self.index][1]:
             _,_,target,group,start,end=self.tiles[self.index]
             if group!=self.group:
                 self.coords=self.preferred.get(str(group))
@@ -220,7 +235,7 @@ class Captions:
             # Quantize outwards so a proposed stable position is conservative.
             for l,top,r,b in blocked:
                 info["blocks"].add((l//32*32,top//32*32,(r+31)//32*32,(b+31)//32*32))
-            rect=place(w,h,target,blocked,hands,self.coords)
+            rect=place(w,h,target,blocked,hands,self.coords,self.platform)
             if rect:
                 x,y,r,b=rect
                 center=((x+r)//2,(y+b)//2)
@@ -246,16 +261,18 @@ class Captions:
                     rect=(x+dx,y+dy,r,b)
                 opacity=min(1,.65+phase*.6,.68+(end-t)*.22) if motion in ("fade","lift","slide","focus") else 1
                 draw(frame,tile,rect,scale,opacity)
+                self.mark(f"Caption {group+1}",index)
                 blocked.append(rect)
             else:
                 self.hidden+=1
         if self.speaker and self.speaker["frame"]<=t<self.speaker["end"]:
             h,w=(round(n*self.scale) for n in self.name.shape[:2])
             anchor=self.name_center or (68+w//2,1500-(h+1)//2)
-            box=place(w,h,.73,blocked,hands,anchor)
+            box=place(w,h,.73,blocked,hands,anchor,self.platform)
             if box:
                 self.name_center=((box[0]+box[2])//2,(box[1]+box[3])//2)
                 alpha=min(1,(t-self.speaker["frame"]+1)/4,(self.speaker["end"]-t)/4)
                 draw(frame,self.name,box,opacity=alpha)
+                self.mark("Speaker",index)
             else:
                 self.hidden+=1

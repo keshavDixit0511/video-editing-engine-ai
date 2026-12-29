@@ -48,6 +48,10 @@ def key(word):
     return re.sub(r"[^\w\u0900-\u0963]", "", word["word"].casefold())
 
 
+def sensitive(text):
+    return bool(re.search(r"(?<!\w)(?:no|never|not|without|cannot|नहीं|मत|नही|nahi|nahin)(?!\w)|n['’]t\b|\d",text,re.I))
+
+
 def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
     n = len(audio)
     if n < 9:
@@ -87,6 +91,15 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
             floor=max(60,np.percentile(activity,10))
             active=(activity>floor*3)&(level[start:start+len(block)]>-58)
             quiet[start:start+len(block)]&=~active
+    # Do not let edge trimming remove a quiet but confidently timed word.
+    if not manual_text:
+        for w in words:
+            if w.get("probability",1)>.65:
+                a=max(0,math.floor(w["start"]*FPS))
+                b=min(n,math.ceil(w["end"]*FPS))
+                if a<b and (quiet[:a].all() or quiet[b:].all()) and quiet[a:b].any():
+                    quiet[a:b]=False
+                    review.append([a/FPS,"Check quiet speech at the edge of the recording."])
     edges = np.flatnonzero(np.diff(np.r_[False, quiet, False])).reshape(-1, 2)
     for a, b in edges:
         if a == 0:
@@ -197,6 +210,18 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
     clipped = np.count_nonzero(audio >= 32760) + np.count_nonzero(audio <= -32760)
     if clipped > .0003 * audio.size:
         review.append([0, "audio may be clipped"])
+    # Inspect effective cuts, including automatically removed pauses and restarts.
+    removed=np.flatnonzero(np.diff(np.r_[False,~keep,False])).reshape(-1,2)
+    for w in words:
+        a,b=round(w["start"]*FPS),round(w["end"]*FPS)
+        if b<=a:
+            continue
+        for x,y in removed:
+            overlap=min(b,y)-max(a,x)
+            if overlap>0 and (overlap<b-a or sensitive(w["word"])):
+                reason="shortened" if overlap<b-a else "removed"
+                review.append([max(0,a/FPS),f"Check meaning. Cut {reason} “{w['word'].strip()}”."])
+                break
     return spans, final, changes, review
 
 

@@ -47,6 +47,7 @@ test_performance.py
 test_precision.py
 test_tracks.py
 test_studio2.py
+test_release21.py
 verify_exports.py
 test_short.py
 test_studio.py

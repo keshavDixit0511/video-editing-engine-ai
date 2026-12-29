@@ -2,7 +2,7 @@
 import cv2
 import numpy as np
 
-SHAPES=("Arrow","Check","Cross","Ring","Target","Burst","Bars","Trend","Brackets","Chevron")
+SHAPES=("Arrow","Check","Cross","Ring","Target","Burst","Bars","Trend","Brackets","Chevron","Signal","Orbit","Waveform")
 COLORS={"Match":None,"Gold":(65,201,255),"Coral":(104,97,255),"Mint":(175,250,94),
         "Ice":(255,217,111),"White":(255,255,255)}
 ENTRIES=("Scale","Slide","Fade","Spin")
@@ -51,6 +51,19 @@ def draw(frame,item,age,hue,free):
     elif shape=="Burst":
         for a in np.arange(8)*np.pi/4:
             line(*[(np.cos(a)*r,np.sin(a)*r) for r in (34,70)])
+    elif shape=="Signal":
+        for r in (25,45,65):
+            line(*[(r*np.sin(a),32-r*np.cos(a)) for a in np.linspace(-.92,.92,19)])
+        line((-3,43),(3,43))
+    elif shape=="Orbit":
+        turn=age*.15
+        line(*[(64*np.cos(a),37*np.sin(a)) for a in np.linspace(turn,turn+5.4,36)])
+        cv2.circle(layer,point(64*np.cos(turn),37*np.sin(turn)),max(1,round(11*factor)),ink,-1,cv2.LINE_AA)
+        line((-9,0),(9,0))
+    elif shape=="Waveform":
+        for i in range(7):
+            height=9+40*abs(np.sin(i*.86-age*.18))
+            line((i*20-60,-height),(i*20-60,height))
     elif shape=="Bars":
         for i in range(5):
             line((i*23-46,45),(i*23-46,26-i*19))

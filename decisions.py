@@ -85,11 +85,16 @@ def editorial(audio, transcript, observations, seconds, manual, keep, best, tigh
     sections = story(transcript,observations)
     cuts = list(manual)
     flags, reasons = [],[]
+    for part in transcript.get("trimmed",[]):
+        flags.append([0,f"Check meaning. Start time falls inside “{part}” in the supplied subtitles."])
     for left,right in zip(sections,sections[1:]):
         a,b = left["text"].casefold(),right["text"].casefold()
         similarity = SequenceMatcher(None,a,b).ratio()
         if min(len(a.split()),len(b.split()))>=3 and similarity>=.65:
-            flags.append([left["start"],"Similar takes. Check the meaning of both lines."])
+            difference=.55*(left["confidence"]-right["confidence"])+.45*(left["quality"]-right["quality"])
+            suggestion=("First take scored higher." if difference>.08 else
+                        "Second take scored higher." if difference<-.08 else "Similar clarity.")
+            flags.append([left["start"],"Similar takes. Check the meaning of both lines. "+suggestion])
             if (not keep and a==b and not a.endswith(("!","?")) and right["start"]-left["end"]>.22
                     and left["quality"]>right["quality"]+.2 and left["confidence"]>.8):
                 # Preserve the better first take. Don't also drop it in the restart detector.
@@ -174,7 +179,9 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
     total = len(frames)
     joins = np.cumsum([b-a for a,b in spans])[:-1].tolist()
     events, headings, lines, callouts = [], [], [], []
-    interval = round(FPS*style["shot"])
+    def section(t):
+        return next((s for s in style.get("sections",[]) if s["frame"]<=t<s["end"]),style)
+    interval = round(FPS*section(0)["shot"])
     last = -interval
     baseline = min(.735,max(.57,style["caption_y"]))
     for g in groups:
@@ -204,6 +211,7 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
             if (percent or (hands and min(p[1] for p in hands)<.62)) and all(abs(t-h["frame"])>=42 for h in headings):
                 callouts.append(dict(frame=t,percent=int(percent[1]) if percent else None,
                                      anchor=hands[0] if hands else [.78,.43]))
+        interval=round(FPS*section(t)["shot"])
         anchor = next((j for j in joins if abs(j-t)<9),None)
         if anchor is None and (t-last<interval*(.8 if emphasis else 1.18) or t<interval):
             continue
@@ -215,7 +223,7 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
             continue
         if anchor is None and not emphasis and center not in music_beats:
             continue
-        kind = style["transition"] if anchor is not None else "push"
+        kind = section(t)["transition"] if anchor is not None else "push"
         events.append(dict(frame=center,kind=kind,reason="join" if anchor is not None else
                            ("musical accent" if center in music_beats else "phrase emphasis")))
         last=center
@@ -224,13 +232,14 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
         rhythm=style.get("rhythm") or [1]
         at=0
         for idx in range(total):
+            interval=round(FPS*section(at)["shot"])
             at+=max(15,round(interval*rhythm[idx%len(rhythm)]))
             if at>=total-8:
                 break
             beat=min(music_beats,key=lambda m:abs(m-at),default=at)
             t=beat if abs(beat-at)<=4 else at
             if 8<t<total-8 and all(abs(t-j)>max(16,.65*interval) for j in joins):
-                kind=style["transition"] if style.get("rhythm") and idx%3==2 else "push"
+                kind=section(t)["transition"] if style.get("rhythm") and idx%3==2 else "push"
                 events.append(dict(frame=t,kind=kind,reason="reference pace"))
     for j in joins:
         if 8<j<total-8 and all(abs(e["frame"]-j)>max(16,.65*interval) for e in events):

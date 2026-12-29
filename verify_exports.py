@@ -12,6 +12,43 @@ import engine
 from render_clock import RATES, SIZES
 
 
+def check_caption_pixels(root):
+    """Decode a finished video independently of the compositor's own counters."""
+    import cv2
+    import director_fx
+    import timeline_tools
+    source=root/"gray.mp4"
+    subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i",
+                    "color=gray:s=180x320:r=120:d=1","-c:v","libx264",str(source)],check=True)
+    def run(label,*extra):
+        args=["engine.py","edit",str(source),"--model-free","--no-archive","--no-broll",
+              "--look","clean","--music","off","--fps","120","--cpu","--name",label,*extra]
+        with patch.object(sys,"argv",args), patch.object(director_fx,"ROOT",root), contextlib.redirect_stdout(io.StringIO()):
+            engine.main()
+        return root/"export"/label
+    path=run("timing","--plan-only").with_suffix(".edit.json")
+    data=json.loads(path.read_text("utf8"))
+    expected=[31,60,90]
+    for index in expected:
+        timeline_tools.cue(data["timeline"],index/120,1/120,"FLASH")
+    path.write_text(json.dumps(data),encoding="utf8")
+    result=run("pixels","--plan",str(path))
+    video=cv2.VideoCapture(str(result.with_suffix(".mp4")))
+    visible=[]
+    try:
+        for i in range(120):
+            ok,frame=video.read()
+            assert ok and frame.shape[:2]==(1920,1080),i
+            if frame.max()>185:
+                visible.append(i)
+        assert not video.read()[0]
+    finally:
+        video.release()
+    assert visible==expected,visible
+    assert result.with_suffix(".srt").read_text("utf8").count("FLASH")==len(expected)
+    print("Decoded caption frames",visible,flush=True)
+
+
 def verify(root):
     count=0
     flags=set()
@@ -39,6 +76,7 @@ def verify(root):
             check=report["checks"]
             expected=540 if preview else width
             assert check["full_decode"] and check["video"]==[expected,expected*16//9],name
+            assert check["coverage"].get("Caption 1",[0])[0]>0,name
             assert check["frames"]==report["timeline"]["render_frames"],name
             assert fps=="source" or check["fps"]==fps,name
             assert phrase in output.with_suffix(".srt").read_text("utf8"),name
@@ -50,4 +88,5 @@ def verify(root):
 
 if __name__=="__main__":
     with TemporaryDirectory() as tmp, patch.object(engine,"ROOT",Path(tmp)):
+        check_caption_pixels(Path(tmp))
         verify(Path(tmp))

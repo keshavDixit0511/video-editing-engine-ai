@@ -22,6 +22,7 @@ def configure(plan, video, rate, width, preview, precise=False):
     if width not in SIZES:
         raise SystemExit("Unsupported export resolution.")
     plan.update(export_fps=str(rate), export_width=width, source_fps=float(source))
+    plan["source_rate"]=str(source)
     plan["full_rate"]=str(actual)
     if preview:
         actual, width = actual if precise else min(actual,Fraction(30)), 540
@@ -140,6 +141,13 @@ def kept_samples(plan,data):
         first=round(b*STEP)
 
 
+def presentation_frame(plan,tick):
+    """First visible output frame at a 30-unit timeline boundary after all cuts."""
+    import math
+    rate=Fraction(plan["render_rate"])
+    return max(0,min(plan["render_frames"],math.ceil(shifted(plan,tick)*float(rate)/FPS-1e-6)))
+
+
 def schedule(plan):
     """Map kept source intervals to output without accumulating rounding error at cuts."""
     rate = Fraction(plan["render_rate"])
@@ -154,7 +162,7 @@ def schedule(plan):
             if k in excluded:
                 continue
             tick = min(b-a-1e-6,max(0,k*FPS/float(rate)-offset))
-            yield first+k-previous, offset+tick, a+tick, k==previous or k-1 in excluded
+            yield first+k-previous, round(offset+tick,8), round(a+tick,8), k==previous or k-1 in excluded
         offset += b-a
         previous = end
     if previous-len(excluded) != count:

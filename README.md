@@ -6,9 +6,17 @@ Turn a talking-head recording into a vertical short with your own voice, timed c
 
 [One-click setup](#install-on-windows) · [Automatic updates](#automatic-updates) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Manual install](#manual-install) · [Command line](#other-engine-commands)
 
-## Reels Studio 2.0 Beta
+## Reels Studio 2.1 release candidate
 
-The Windows installer and the automatic update channel now deliver **2.0 Beta**. Existing installations with an **Updates** button can upgrade in place. After restarting, check that the window title says **2.0 Beta**.
+The Windows installer and automatic update channel deliver **Reels Studio 2.1 RC**. This is a release candidate. If you already have an **Updates** button, save your project and choose **Updates → Check now**. When the update is ready, restart Studio and check for **2.1 RC** in the window title.
+
+- **Compare 3 paces** saves quiet, balanced and energetic plans using the current source settings. Open a compare plan from the export folder and preview it. Existing manual timeline changes are not copied into these new plans.
+- With two or more references and at least four seconds of material, open **Why these references?** to see target pacing, motion and reference choices for the opening, body and close. Longer reels include a development section. The labels describe timeline positions. They do not imply semantic understanding.
+- **Caption area** offers conservative margins for Reels, Shorts and TikTok. These are estimates. Review the actual app overlay before posting. Changing FPS updates the caption duration prompt and playhead. It preserves existing cue times.
+- In **Tracks**, select a video overlay with audio and choose **J / L cut**. Enter a negative duration to start its audio earlier or a positive duration to continue it after the picture. Leave enough media before or after the trim. Adjust the new audio lane to balance it against the original voice.
+- **Auto polish** and clean audio work locally. Cleaning checks for sustained 50 or 60 Hz hum. Review cuts marked **Check meaning** against the original speech. Subtitle-only timing is approximate.
+- The checks section records compositor coverage for captions, graphics and overlays before encoding. Review flags can include protective hiding and unintentional omissions. A full decode checks the finished file separately. Neither proves that every word is legible.
+- An audio-only change can reuse the video stream of the last verified full export. The engine checks the picture settings, input file metadata and previous export hash before reuse. Keep the previous MP4 in the export folder. Picture changes trigger a full render.
 
 1. Load a recording and choose Auto Mix with at least two references. For editing without models, use the model-free option and put an optional UTF-8 subtitle file beside the recording with the same base name.
 2. Review **Hook raw** for possible openings. Estimated speech duration and ending punctuation help compare candidates. Read through the cut before accepting a suggested opening.
@@ -18,7 +26,7 @@ The Windows installer and the automatic update channel now deliver **2.0 Beta**.
 
 Polish applies bounded exposure matching across kept shots. Stabilization compensates for small shifts and roll. Cleaned dialogue of at least three seconds gets a loudness measurement before normalization when measurable. Music stays continuous across frame cuts. These changes use existing local dependencies.
 
-For development checks, run `python -m unittest discover` and `python verify_exports.py` in the configured environment. The latter encodes 56 short synthetic cases into temporary storage. It includes full-size exports and precise previews. It does not evaluate performance on long recordings or judge translation, speech accuracy or visual quality.
+For development checks, run `python -m unittest discover` and `python verify_exports.py` in the configured environment. The latter checks exact caption frames in a decoded 1080p MP4, then encodes 56 short synthetic cases into temporary storage. It includes full-size exports and precise previews. It does not evaluate performance on long recordings or judge translation, speech accuracy or visual quality.
 
 ## Install on Windows
 
@@ -40,7 +48,7 @@ Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste 
 
 ## Automatic updates
 
-**Studio 2.0 Beta** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
+**Studio 2.1 RC** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
 
 **Already using the first Windows installer?** If there is no **Updates** button next to Reels Studio, finish your export, close Studio and run the [new Windows setup](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe) **once**. It adds the updater to your existing installation and reuses its tools, models and projects. Keep using the same desktop shortcut. New installations include the updater.
 
@@ -162,7 +170,7 @@ Frame removals update the subtitle file and burned-in text while the original wo
 3. Drag a clip horizontally or double-click to edit its source offset, start, duration, opacity or volume. To split, click inside the clip and select **Split clip**. Use separate lanes for overlapping clips. Later video lanes draw over earlier ones. **Hide / mute** switches a lane off. **Lock** protects its clips from editing. **Main mix %** controls the original edited soundtrack including any automatic bed and effects.
 4. Enter optional keyframes as comma-separated numbers, one line per key. Times are seconds from the start of the clip. For a video starting at left 5%, top 10%, width 40%, height 35%, enter `2, 55, 10, 40, 35, 80` to move it across the screen and reach 80% opacity at two seconds. For an audio fade-out enter `2, 0`. Levels interpolate linearly. Use **Keep captions away** to keep captions away from the overlay.
 5. Select **Save tracks** to return. **Undo** reverts the whole track editing session. Use **Save plan** for a permanent project copy. Keep all linked source files at their original paths.
-6. Open **Library** for 620 procedural combinations across ten categories. Select a template, enter your own text or a percentage where applicable, then apply. Hooks start at the opening and end cards use the final two seconds. Split screens create two editable video lanes. Caption and color choices apply throughout. Camera moves and transitions start at the playhead. Cards can hide behind B-roll or when there is no safe placement.
+6. Open **Library** for 665 procedural combinations across ten categories. Select a template, enter your own text or a percentage where applicable, then apply. Hooks start at the opening and end cards use the final two seconds. Split screens create two editable video lanes. Caption and color choices apply throughout. Camera moves and transitions start at the playhead. Cards can hide behind B-roll or when there is no safe placement.
 7. Preview and review check rows before a full export. Studio can reuse up to eight matching previews within a session. For a long export interrupted during rendering, reopen **Resume export** under recent edits and click **Export video** again. For batch or command-line use, run the same saved plan again. Keep the source media and render settings unchanged.
 
 Final renders lasting at least nine seconds checkpoint video roughly every eight seconds away from transitions. The next matching export verifies each completed segment and its layout state, then resumes from the last valid continuous segment. Audio is remixed once across the edited timeline. Final assembly copies the encoded video without a second lossy encode. A layout correction pass may require another render. Successful verified exports clear their checkpoint files. Abandoned exports can leave files under `.work/checkpoints`. Previews and short renders start from the beginning.

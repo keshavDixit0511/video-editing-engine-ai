@@ -164,7 +164,7 @@ class Studio:
         self.win=win
         for folder in ("raw videos","style reference","export","B-roll","Music","Sound effects","Brand assets"):
             (ROOT/folder).mkdir(exist_ok=True)
-        win.title("Reels Studio 2.0 Beta   /   Auto Mix")
+        win.title("Reels Studio 2.1 RC   /   Auto Mix")
         win.configure(bg=BG)
         win.geometry(f"{min(1170,win.winfo_screenwidth()-50)}x{min(800,win.winfo_screenheight()-96)}")
         win.minsize(900,615)
@@ -303,6 +303,7 @@ class Studio:
             ("Caption font","font","auto",["auto",*creative.FONTS]),
             ("Text motion","motion","auto",["auto",*creative.MOTIONS]),
             ("Color","grade","auto",["auto",*creative.GRADES]),
+            ("Caption area","platform","auto",["auto","reels","shorts","tiktok"]),
             ("Export FPS","fps","30",["source","24","25","30","50","60","90","120"]),
             ("Width (px)","width","1080",["720","1080","1440","2160"]),
             ("Start (s)","start","0",None),("Max length (s)","seconds","60",None),
@@ -315,6 +316,8 @@ class Studio:
                  if choices else self.entry(row,var,16))
             ctl.pack(side="right",ipady=4)
         self.label(details,"Remove     4-6, 10-12\nWord fixes     drill=reel",9,MUTED).pack(anchor="w",padx=16,pady=4)
+        self.inputs["fps"].trace_add("write",self.fps_changed)
+        self.button(details,"Compare 3 paces",lambda:self.run("variations")).pack(fill="x",padx=16,pady=4)
         section(details,"Editing options")
         toggles=panel(details,PANEL)
         toggles.pack(fill="x",padx=12,pady=6)
@@ -672,6 +675,7 @@ class Studio:
             recipe=data["recipe"]
             for key in ("ramp","interpolate","benchmark-gpu","stabilize"):
                 self.inputs[key].set(data["timeline"].get(key,False))
+            self.inputs["platform"].set(data["timeline"].get("platform","auto"))
             self.inputs["fps"].set(data["timeline"].get("export_fps","30"))
             self.inputs["width"].set(data["timeline"].get("export_width",1080))
             for k in ("take","start","seconds","speaker"):
@@ -730,6 +734,8 @@ class Studio:
         for t,why in data["review_source_seconds"]:
             add(t,"Check raw",why)
         checks=data.get("checks",{})
+        if checks.get("reused_video"):
+            add(None,"Design","Reused verified video frames and rebuilt audio.")
         if checks.get("full_decode"):
             add(None,"Design",f"Decoded all frames · {checks['fps']:.3f} fps · audio duration difference {checks['duration_difference_ms']} ms")
             if checks.get("integrated_lufs") is not None:
@@ -953,6 +959,10 @@ class Studio:
             fit=f"{c['fit']:.2f}" if "fit" in c else "unavailable"
             box.insert("end",f"{role}    /    {c['reference']}    ·    Fit {fit}\n","role")
             box.insert("end",c.get("why","Rebuild this plan to see detailed measurements.")+"\n","reason")
+        for part in style.get("sections",[]):
+            a=render_clock.shifted(self.data["timeline"],part["frame"])/30
+            box.insert("end",f"{a:.1f}s   {part['name']}   /   {part['reference']}\n","role")
+            box.insert("end",f"{part['why']} · target {part['shot']:.2f}s per shot · {part['transition']}\n","reason")
         box.insert("end","Pacing and captions use different clips. Later choices favor a consistent mix. A clip can serve several roles.","note")
         if not self.data.get("recipe",{}).get("music"):
             box.insert("end"," No music track was used in this plan.","note")
@@ -1033,12 +1043,30 @@ class Studio:
         else:
             self.status.configure(text="Render a preview first.")
 
+    def fps_changed(self,*args):
+        if not self.data or getattr(self,"loading",False):
+            return
+        from fractions import Fraction
+        plan=self.data["timeline"]
+        rate=self.inputs["fps"].get()
+        if rate=="source":
+            source=Fraction(str(plan.get("source_rate",plan.get("source_fps",30)))).limit_denominator(1000000)
+            rate=str(min(120,source) if source>=1 else 30)
+        if not rate:
+            return
+        plan["full_rate"]=rate
+        self.editor.position=timeline_tools.snap(plan,self.editor.position)
+        self.draw_timeline()
+
     def prepared(self,settings):
         changed={k for k in settings if settings[k]!=self.settings[k]}
-        if changed-{"look","speaker","fps","width","interpolate","ramp","font","motion","grade","benchmark-gpu","stabilize"}:
+        if changed-{"look","speaker","platform","fps","width","interpolate","ramp","font","motion","grade","benchmark-gpu","stabilize"}:
             raise ValueError("Source or timing settings changed. Restore the original settings or build a new plan.")
         data=deepcopy(self.data)
         if changed:
+            if "platform" in changed:
+                data["timeline"]["platform"]=settings["platform"]
+                data["timeline"].pop("caption_anchors",None)
             data["timeline"].update(interpolate=settings["interpolate"],ramp=settings["ramp"])
             for key in ("benchmark-gpu","stabilize"):
                 data["timeline"][key]=settings[key]
@@ -1127,7 +1155,17 @@ class Studio:
             self.play()
             return
         try:
-            if mode=="batch":
+            if mode=="variations":
+                commands=[]
+                for pace in ("quiet","balanced","energetic"):
+                    cmd=self.command("plan")
+                    cmd[cmd.index("--name")+1]="compare-"+pace
+                    if "--pace" in cmd:
+                        cmd[cmd.index("--pace")+1]=pace
+                    else:
+                        cmd+=["--pace",pace]
+                    commands.append(cmd)
+            elif mode=="batch":
                 paths=filedialog.askopenfilenames(title="Export saved plans in sequence",initialdir=ROOT/"export",
                                                  filetypes=[("Edit plans","*.edit.json")])
                 if not paths:
@@ -1157,7 +1195,7 @@ class Studio:
         self.running_precise=self.precise.get()
         self.busy=True
         self.pause_path.unlink(missing_ok=True)
-        if mode!="plan":
+        if mode not in ("plan","variations"):
             self.pause_button.configure(text="Pause")
             self.pause_button.pack(side="right",before=self.steps["render"],padx=4)
         self.reuse_history=bool(self.data and mode!='plan')
@@ -1193,7 +1231,9 @@ class Studio:
                     last=str(e)
                     path=None
                     errors.append(last)
-            if mode=="batch":
+            if mode=="variations":
+                self.queue.put(("batch",None,f"Saved {completed} comparison plans in export. Load a compare plan to preview.",errors))
+            elif mode=="batch":
                 self.queue.put(("batch",None,f"Exported {completed} of {len(commands)} saved plans.",errors))
             else:
                 self.queue.put(("done",path,last))
