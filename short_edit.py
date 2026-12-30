@@ -52,6 +52,8 @@ def arguments(commands):
     p.add_argument("--no-clean",action="store_true")
     p.add_argument("--sfx",action="store_true",help="enable transition sounds")
     p.add_argument("--benchmark-gpu",action="store_true",help="compare CUDA decoding and OpenCL processing against software")
+    p.add_argument("--flowers",choices=["auto","on","off"],default="auto",help="floral double exposure from reference, forced on or disabled")
+    p.add_argument("--blueprint",action="store_true",help="scan the pacing reference frame by frame and map its effects")
     p.add_argument("--polish",action="store_true",help="score music beats, wording, reference pacing and scene brightness")
     p.add_argument("--stabilize",action="store_true",help="smooth camera jitter with optical flow")
     p.add_argument("--cpu",action="store_true",help="force the software encoder")
@@ -85,13 +87,20 @@ def edit(args, work):
     refs = []
     if report is None and not args.style:
         pool = list(args.ref or [])
-        if len(pool)<2:
+        if args.blueprint and args.ref and any(not p.is_file() or p.resolve()==args.take for p in pool):
+            raise SystemExit("Choose a readable reference different from your take.")
+        standalone_flowers=args.flowers=="on" and not pool and not args.blueprint
+        if standalone_flowers and args.look=="auto":
+            args.look="clean"
+        if not standalone_flowers and len(pool)<(1 if args.blueprint else 2):
             for folder in ("style reference", Path("style reference")/SAVED):
                 pool.extend(sorted(videos(folder), key=lambda p:p.stat().st_mtime, reverse=True))
         refs = list(dict.fromkeys(p.resolve() for p in pool if p.is_file()))
         if args.take in refs:
             refs.remove(args.take)
-        if len(refs)<2:
+        if args.blueprint and not refs:
+            raise SystemExit("Frame Blueprint needs at least one reference.")
+        if len(refs)<(1 if args.blueprint else 2):
             if (args.look=="auto" and args.preset=="auto") or args.ref:
                 raise SystemExit("Add two or more videos to References, or clear Styles and choose a specific Look.")
             refs=[]

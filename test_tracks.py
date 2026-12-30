@@ -76,7 +76,7 @@ class EditingTests(unittest.TestCase):
         np.testing.assert_array_equal(samples[24000],[500,-1000])
 
     def test_catalog(self):
-        self.assertEqual(sum(map(len,presets.CATEGORIES.values())),790)
+        self.assertEqual(sum(map(len,presets.CATEGORIES.values())),793)
         for kind,choices in presets.CATEGORIES.items():
             self.assertEqual(len(choices),len(set(choices)))
             for choice in choices:

@@ -6,9 +6,34 @@ Turn a talking-head recording into a vertical short with your own voice, timed c
 
 [One-click setup](#install-on-windows) · [Automatic updates](#automatic-updates) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Manual install](#manual-install) · [Command line](#other-engine-commands)
 
-## Reels Studio 2.3 RC
+## Reels Studio 3.0 Preview
 
-The Windows installer and automatic update channel deliver **Reels Studio 2.3 RC**. If you already have an **Updates** button, save your project and choose **Updates → Check now**. When the update is ready, restart Studio and check for **2.3 RC** in the window title. Your existing tools and models are reused.
+Windows installations with **Updates** receive this version through the existing update channel. Save your work, choose **Updates → Check now**, then **Restart & update** when ready. Confirm **Reels Studio 3.0 Preview** in the title bar. Upgrading from 2.3 RC reuses your existing models and dependencies.
+
+1. Open Studio, choose your take and select **Styles**. Choose one reference for a direct match or several for Auto Mix.
+2. Under **Editing options**, enable **Frame Blueprint** and build a new plan. The pacing reference is scanned at its native frame cadence for up to 180 seconds. The other references still contribute their normal style roles.
+3. Open **Why these references?** to compare reference timestamps with the planned transitions and their timing cues. Preview before exporting. Adjust transitions in the timeline if a detected flash, large color region or uniform ending was misclassified.
+4. Reuse an edit with `--style` and `--blueprint`. The edit JSON contains timing, movement and color measurements. The frame scan cache under `.cache/references` stores no source images or sound.
+
+```powershell
+.\engine.cmd edit "raw videos\take.mp4" --ref "style reference\example.mp4" --blueprint --preview
+```
+
+The mapper preserves speech cuts and maps effects to nearby edit joins, gestures, beats and phrases. It estimates lettering from shapes and uses your own words. A text window reveals incoming frames through an expanding word over a held outgoing frame. Without nearby caption text it falls back to an iris. **Skip models** uses matching SRT cues and disables person masking and gesture detection. Automatic title positioning, mask smoothing and zoom are bounded for a portrait canvas. No new models, services or dependencies are required. The preview does not guarantee a specific visual similarity.
+
+### Floral double exposure
+
+Choose your recording and select the flower video under **Styles**. Turn on **Frame Blueprint** for a single reference. For Auto Mix, select several clips. Leave **Flowers** set to **auto**, build a new plan, then open **Why these references?** to see the match and timing. **On** forces the treatment even without a reference. **Off** disables it. Rebuild the plan after changing this setting.
+
+The detector checks the first 45 seconds of reference footage at five samples per second. It looks for repeated warm, petal-shaped changes over a persistent background. It can miss cool, subtle or static overlays and mistake other changing shapes for petals. Studio draws four original flower designs locally. It never imports the reference soundtrack, faces or watermarks.
+
+Flower-only plans use the full recording up to the duration limit and respect manual cuts. They use the recording's audio at normal speed unless you select music. They skip speech-based cuts and transcription, so add a matching SRT for captions. Mixed speech edits retain their regular planning. Existing MediaPipe tracking reduces flower opacity near the eyes and softens the background. **Skip models** uses a fixed position without segmentation.
+
+```powershell
+.\engine.cmd edit "raw videos\take.mp4" --ref "style reference\flowers.mp4" --blueprint --flowers auto --fps source --preview
+```
+
+## Auto polish and editing controls
 
 1. Select your recording and at least two distinct reference videos. Turn on **Auto polish** and build the plan. Review the **Pacing** rows to compare Reference, Spacious and Brisk. Their scores weigh beats, pauses, speech energy, gesture activity and motion density. These choices preserve the same dialogue. Scores describe the initial plan before manual or template edits.
 2. Open **Why these references?** for source choices. Studio samples caption size, occupancy, movement and lighting to estimate compatibility. These measurements are approximate. Open **Library** for Newsroom, Showcase, Chapter and Versus cards. Use Chapter or Showcase under **Statistic** for an animated percentage.
@@ -69,7 +94,7 @@ Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste 
 
 ## Automatic updates
 
-**Studio 2.3 RC** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
+**Studio 3.0 Preview** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
 
 **Already using the first Windows installer?** If there is no **Updates** button next to Reels Studio, finish your export, close Studio and run the [new Windows setup](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe) **once**. It adds the updater to your existing installation and reuses its tools, models and projects. Keep using the same desktop shortcut. New installations include the updater.
 
@@ -191,7 +216,7 @@ Frame removals update the subtitle file and burned-in text while the original wo
 3. Drag a clip horizontally or double-click to edit its source offset, start, duration, opacity or volume. To split, click inside the clip and select **Split clip**. Use separate lanes for overlapping clips. Later video lanes draw over earlier ones. **Hide / mute** switches a lane off. **Lock** protects its clips from editing. **Main mix %** controls the original edited soundtrack including any automatic bed and effects.
 4. Enter optional keyframes as comma-separated numbers, one line per key. Times are seconds from the start of the clip. For a video starting at left 5%, top 10%, width 40%, height 35%, enter `2, 55, 10, 40, 35, 80` to move it across the screen and reach 80% opacity at two seconds. For an audio fade-out enter `2, 0`. Levels interpolate linearly. Use **Keep captions away** to keep captions away from the overlay.
 5. Select **Save tracks** to return. **Undo** reverts the whole track editing session. Use **Save plan** for a permanent project copy. Keep all linked source files at their original paths.
-6. Open **Library** for 790 procedural combinations across ten categories. Select a template, enter your own text or a percentage where applicable, then apply. Hooks start at the opening and end cards use the final two seconds. Split screens create two editable video lanes. Caption and color choices apply throughout. Camera moves and transitions start at the playhead. Cards can hide behind B-roll or when there is no safe placement.
+6. Open **Library** for 793 procedural combinations across ten categories. Select a template, enter your own text or a percentage where applicable, then apply. Hooks start at the opening and end cards use the final two seconds. Split screens create two editable video lanes. Caption and color choices apply throughout. Camera moves and transitions start at the playhead. Cards can hide behind B-roll or when there is no safe placement.
 7. Preview and review check rows before a full export. Studio can reuse up to eight matching previews within a session. For a long export interrupted during rendering, reopen **Resume export** under recent edits and click **Export video** again. For batch or command-line use, run the same saved plan again. Keep the source media and render settings unchanged.
 
 Final renders lasting at least nine seconds checkpoint video roughly every eight seconds away from transitions. The next matching export verifies each completed segment and its layout state, then resumes from the last valid continuous segment. Audio is remixed once across the edited timeline. Final assembly copies the encoded video without a second lossy encode. A layout correction pass may require another render. Successful verified exports clear their checkpoint files. Abandoned exports can leave files under `.work/checkpoints`. Previews and short renders start from the beginning.

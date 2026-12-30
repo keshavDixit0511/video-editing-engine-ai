@@ -222,6 +222,8 @@ class Captions:
         self.coverage={}
         self.look=style["look"]
         self.motion=style.get("caption_motion","auto")
+        self.reference_motion={i:c["reference_motion"] for i,c in enumerate(plan.get("captions",[]))
+                               if "reference_motion" in c and plan.get("auto_caption_motion")}
 
     def mark(self,name,index):
         record=self.coverage.setdefault(name,[0,index,index])
@@ -275,6 +277,7 @@ class Captions:
                 t=max(start,min(t,end))
                 phase=min(1,(t-start+1)/5)
                 motion=self.motion if self.motion!="auto" else {"impact":"pop","editorial":"fade"}.get(self.look,"steady")
+                motion=self.reference_motion.get(group,motion)
                 ease=(1-phase)**2
                 scale={"focus":1-.12*ease,"bounce":1-.18*abs(np.cos(5*phase))*ease,
                        "lift":1-.05*ease,"slide":1-.08*ease,"drift":1-.035*(end-t)/max(1,end-start),

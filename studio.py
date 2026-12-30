@@ -164,7 +164,7 @@ class Studio:
         self.win=win
         for folder in ("raw videos","style reference","export","B-roll","Music","Sound effects","Brand assets"):
             (ROOT/folder).mkdir(exist_ok=True)
-        win.title("Reels Studio 2.3 RC   /   Auto Mix")
+        win.title("Reels Studio 3.0 Preview   /   Auto Mix")
         win.configure(bg=BG)
         win.geometry(f"{min(1170,win.winfo_screenwidth()-50)}x{min(800,win.winfo_screenheight()-96)}")
         win.minsize(900,615)
@@ -303,6 +303,7 @@ class Studio:
             ("Caption font","font","auto",["auto",*creative.FONTS]),
             ("Text motion","motion","auto",["auto",*creative.MOTIONS]),
             ("Color","grade","auto",["auto",*creative.GRADES]),
+            ("Flowers","flowers","auto",["auto","on","off"]),
             ("Template mode","template-mode","preserve",["preserve","merge","replace"]),
             ("Caption area","platform","auto",["auto","reels","shorts","tiktok"]),
             ("Export FPS","fps","30",["source","24","25","30","50","60","90","120"]),
@@ -326,7 +327,7 @@ class Studio:
         for i,(k,title) in enumerate([("best","Find opening"),("tight","Trim fillers"),("sfx","Sound effects"),
                             ("no-broll","Skip B-roll"),("no-titles","Hide titles"),("mute","No music"),
                             ("interpolate","Smooth FPS"),("ramp","B-roll ramp"),("model-free","Skip models"),
-                            ("benchmark-gpu","Test GPU"),("stabilize","Stabilize"),("polish","Auto polish")]):
+                            ("benchmark-gpu","Test GPU"),("stabilize","Stabilize"),("polish","Auto polish"),("blueprint","Frame Blueprint")]):
             v=self.inputs[k]=tk.BooleanVar()
             tk.Checkbutton(toggles,text=title,variable=v,bg=PANEL,fg=TEXT,activebackground=PANEL,
                     activeforeground=ACCENT,selectcolor=BG).grid(row=i//2,column=i%2,sticky="w",pady=4)
@@ -649,12 +650,12 @@ class Studio:
 
     def pick(self,key,folder):
         if key=="ref":
-            paths=filedialog.askopenfilenames(initialdir=ROOT/folder,title="Choose two or more references, or leave blank for auto mix",
+            paths=filedialog.askopenfilenames(initialdir=ROOT/folder,title="Choose one for Frame Blueprint or multiple for Auto Mix",
                                              filetypes=[("Videos","*.mp4 *.mov *.webm *.mkv *.avi *.m4v *.mts")])
             if paths:
                 self.inputs[key].set("|".join(paths))
                 self.status.configure(text=f"{len(paths)} candidates selected. Clear Styles to use the full library." if len(paths)>1
-                                      else "One clip added to the candidate library. Studio will look for other references too.")
+                                      else "Enable Frame Blueprint to use only this clip. Otherwise Studio adds library references.")
             return
         name=filedialog.askopenfilename(initialdir=ROOT/folder)
         if name:
@@ -712,9 +713,9 @@ class Studio:
             self.inputs["mute"].set(not recipe.get("music"))
             self.inputs["sfx"].set(recipe.get("sfx",False))
             self.inputs["ref"].set("|".join(recipe.get("refs",[])))
-            for k,default in (("preset","auto"),("font","auto"),("motion","auto"),("grade","auto"),
+            for k,default in (("flowers","auto"),("preset","auto"),("font","auto"),("motion","auto"),("grade","auto"),
                               ("language","auto"),("pace","balanced"),("remove",""),("fix",""),
-                              ("model-free",False),("polish",False),("no-broll",False),("no-titles",False),("tight",False),("best",False)):
+                              ("model-free",False),("polish",False),("blueprint",False),("no-broll",False),("no-titles",False),("tight",False),("best",False)):
                 self.inputs[k].set(recipe.get("controls",{}).get(k,default))
             self.status.configure(text="Loaded "+path.name+"   /   Select a caption or double-click a row to edit.")
         self.home.pack_forget()
@@ -971,7 +972,7 @@ class Studio:
         style=self.data.get("style",{}) if self.data else {}
         choices=style.get("sources",{})
         if not choices:
-            self.status.configure(text=style.get("look_reason","Build a new Auto Mix plan to see the reference choices."))
+            self.status.configure(text=style.get("flower_reason") or style.get("look_reason","Build a new Auto Mix plan to see the reference choices."))
             return
         pop=tk.Toplevel(self.win)
         pop.title("Auto Mix   /   Why these references?")
@@ -1000,6 +1001,16 @@ class Studio:
         box.tag_configure("note",foreground=MUTED,spacing1=9)
         if style.get("look_reason"):
             box.insert("end",style["look"].title()+"   /   "+style["look_reason"]+"\n","note")
+        if self.data["timeline"].get("flowers"):
+            flowers=self.data["timeline"]["flowers"]
+            box.insert("end","Flowers   /   "+style.get("flower_reason","Manual selection")+"\n","role")
+            box.insert("end",f"{len(flowers['ticks'])-1} blooms, {flowers['aligned']} aligned to {flowers['timing']} accents.\n","reason")
+        if style.get("blueprint"):
+            bp=style["blueprint"]
+            box.insert("end",f"Frame Blueprint   /   {bp['frames']} frames, {bp['active']:.2f}s active, {len(bp['cues'])} changes\n","role")
+            for e in self.data["timeline"]["events"]:
+                if "reference_time" in e:
+                    box.insert("end",f"{e['reference_time']:.2f}s to {e['frame']/30:.2f}s   {e['kind']}   /   {e['reason']}\n","reason")
         for role,c in choices.items():
             fit=f"{c['fit']:.2f}" if "fit" in c else "unavailable"
             box.insert("end",f"{role}    /    {c['reference']}    ·    Fit {fit}\n","role")

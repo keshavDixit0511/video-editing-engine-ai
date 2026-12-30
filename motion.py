@@ -4,7 +4,7 @@ import numpy as np
 
 CLASSIC=("match","rack","wipe","push","whip","none")
 DIRECTIONS={"left":(-1,0),"right":(1,0),"up":(0,-1),"down":(0,1)}
-REVEALS=("iris","diamond","blinds","diagonal","curtain","cross","circle-out","split",
+REVEALS=("type-window","iris","diamond","blinds","diagonal","curtain","cross","circle-out","split",
          "checker","dissolve","shutter","bands","sweep","wave")
 EFFECTS=("dip","wash","amber","cyan","mono","pixel","split-rgb","blur-x","blur-y",
          "punch","spin","tilt","shake","pull")
@@ -40,8 +40,10 @@ class Transition:
     def __init__(self):
         self.previous=None
         self.key=None
+        self.window_drawn=False
 
     def paint(self,frame,t,event):
+        self.window_drawn=False
         if not event or event["kind"] in CLASSIC:
             return frame
         kind=event["kind"]
@@ -69,7 +71,20 @@ class Transition:
                     elif dy<0: out[-n:]=frame[:n]
                     else: out[:n]=frame[-n:]
                 return out
-            mask=reveal(kind,u,w,h)
+            glyph=getattr(self,"windows",{}).get(event["frame"]) if kind=="type-window" else None
+            if glyph is not None:
+                self.window_drawn=True
+                # Warp into a fixed-size output. Never allocate an enlarged full glyph.
+                gh,gw=glyph.shape
+                scale=min(.89*w/gw,.4*h/gh)*(.22+u*1.1+5*u**4)
+                matrix=np.float32([[scale,0,(w-gw*scale)/2],[0,scale,(h-gh*scale)/2]])
+                mask=cv2.warpAffine(glyph,matrix,(w,h))
+                # Give even a continuous shot enough separation to read the word.
+                old=cv2.convertScaleAbs(old,alpha=1-.46*np.sin(np.pi*u))
+                fade=ease((u-.48)/.52)
+                mask=cv2.convertScaleAbs(mask,alpha=1-fade,beta=255*fade)
+            else:
+                mask=reveal("iris" if kind=="type-window" else kind,u,w,h)
             alpha=mask.astype(np.float32)/255
             return cv2.blendLinear(old,frame,1-alpha,alpha)
         k=ease(1-abs(age)*2/span)*strength

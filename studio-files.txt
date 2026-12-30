@@ -27,6 +27,10 @@ motion.py
 presets.py
 projects.py
 quality.py
+floral.py
+test_floral.py
+blueprint.py
+test_blueprint.py
 reference_library.py
 reference_style.py
 short_edit.py

@@ -60,7 +60,7 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
     quiet = level < np.clip(np.percentile(level, 15)+7, -48, -33)
     words = [dict(w) for w in speech_words(transcript) if w["start"] < n/FPS]
     manual_text = transcript.get('manual', False)
-    if manual_text and np.all(quiet):
+    if manual_text and (np.all(quiet) or transcript.get("preserve_timing")):
         quiet[:]=False
     if not manual_text and (not words or np.all(quiet)):
         raise SystemExit("No clear speech detected. Check the audio or try --language en or hi.")

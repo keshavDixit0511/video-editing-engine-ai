@@ -10,7 +10,7 @@ from studio_update import atomic
 
 # Only plain data and non-object NumPy arrays are stored. Never load Python objects.
 FIELDS=(
-    "focus current previous last_probe seen probes mask_frames misses hairline hide mask mask_input",
+    "focus current previous last_probe seen probes mask_frames misses hairline hide mask mask_input title_fit title_rgb eye_time eye_points",
     "gray boxes last missing lost detections",
     "gray box failures",
     "name_center group coords adjustments hidden unstable checked history coverage samples",

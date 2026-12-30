@@ -72,7 +72,11 @@ class Camera:
         if not faces:
             return
         self.seen += 1
-        b = max(faces,key=lambda f:f.bounding_box.width).bounding_box
+        subject = max(faces,key=lambda f:f.bounding_box.width)
+        b=subject.bounding_box
+        if getattr(self,"floral",None):
+            self.eye_points=np.float32([[p.x*self.w,p.y*self.h] for p in subject.keypoints[:2]])
+            self.eye_time=self.previous
         h,w = thumb.shape[:2]
         self.focus = np.array([(b.origin_x+b.width*.5)/w,(b.origin_y+b.height*.5)/h,b.height/h])
         if self.seen == 1 or jump:
@@ -83,7 +87,10 @@ class Camera:
         kind=event["kind"] if event else "none"
         step=1 if jump else max(.01,i-getattr(self,"previous",i-1))
         self.previous=i
-        if i-getattr(self,"last_probe",-10)>=4 or jump:
+        floral=getattr(self,"floral",None)
+        if jump and floral:
+            self.eye_points=None
+        if i-getattr(self,"last_probe",-10)>=(1 if floral else 4) or jump:
             self.follow(frame,jump)
             self.last_probe=i
         self.current += (self.focus-self.current)*(1-.87**step)
@@ -93,6 +100,10 @@ class Camera:
         zoom *= np.clip((.45-size)/.16,.12,1)
         # Overscan a whip so the camera travels within the recorded image.
         scale = max(W/self.w,H/self.h)*(1+zoom+(.14*power if kind=="whip" else 0))
+        has_eyes=floral and getattr(self,"eye_points",None) is not None and i-self.eye_time<6
+        if has_eyes:
+            # Move closer for wide shots, never push an already tight face out of frame.
+            scale*=1+float(np.clip((.29-size)*2.3,0,.43))
         stabilizer=getattr(self,"stabilizer",None)
         if stabilizer:
             sx,sy=stabilizer.update(frame,i,jump)
@@ -116,6 +127,10 @@ class Camera:
         canvas=getattr(self,"canvas",(W,H))
         if canvas[0]!=W:
             camera*=canvas[0]/W
+        if floral:
+            self.eyes=None
+            if has_eyes:
+                self.eyes=(self.eye_points@camera[:,:2].T+camera[:,2])/np.float32(canvas)
         if getattr(self,"compute",None) and "crop" in self.compute.enabled:
             out=self.compute.run("crop",cv2.warpAffine,frame,camera,canvas,None,cv2.INTER_LINEAR,cv2.BORDER_REPLICATE)
         else:
@@ -141,7 +156,7 @@ class Camera:
                 out = cv2.GaussianBlur(out,(0,0),.4+power*(5 if kind=="rack" else 3))
         return out, int((y-size*.73)*self.h*scale+dy)
 
-    def layer(self, frame, title, age, head, length=40, jump=False):
+    def layer(self, frame, title, age, head, length=40, jump=False, design=None):
         # Smooth a low-resolution confidence map, then apply it only under the title.
         thumb = cv2.resize(frame,(288,512),interpolation=cv2.INTER_AREA)
         # At high output rates repeated source frames can share a foreground mask.
@@ -149,11 +164,16 @@ class Camera:
                 and cv2.norm(thumb,self.mask_input,cv2.NORM_INF)==0):
             alpha=self.mask
         else:
+            previous=getattr(self,"mask_input",None)
             self.mask_input=thumb
             result=self.person.segment(picture(self.mp,thumb))
             alpha=result.confidence_masks[0].numpy_view().reshape(512,288).copy()
             if self.mask is not None and age>0 and not jump:
-                alpha=cv2.addWeighted(alpha,.78,self.mask,.22,0)
+                if design and previous is not None:
+                    from blueprint import smooth_mask
+                    alpha=smooth_mask(self.mask,alpha,previous,thumb)
+                else:
+                    alpha=cv2.addWeighted(alpha,.78,self.mask,.22,0)
         self.mask = alpha
         if getattr(self,"measured_mask",None) is not alpha:
             self.measured_mask=alpha
@@ -166,7 +186,8 @@ class Camera:
         entry = 1-(1-min(1,(age+1)/9))**3
         opacity = min(1,(age+2)/3,(length-age)/6)
         # Preserve the typeface proportions, including very short and very long keywords.
-        fit=min(946/title.shape[1],335/title.shape[0])
+        limit=design["height"] if design else 335
+        fit=min(946/title.shape[1],limit/title.shape[0])
         scale=fit*(.96+.04*entry)
         width,height=max(1,round(title.shape[1]*scale)),max(1,round(title.shape[0]*scale))
         left = (W-width)//2
@@ -180,15 +201,12 @@ class Camera:
             elif abs(self.hairline-edge)>18:
                 self.hairline+=float(np.clip((edge-self.hairline)*.15,-4,4))
         top = int(np.clip(self.hairline-height*.82,122,485)+48*(1-entry))
+        if design:
+            left=round(np.clip(W*design["x"]-width/2+design["drift"]*(entry-1)*65,42,W-width-42))
+            top=round(.45*top+.55*np.clip(H*design["y"]-height/2,122,590))
         self.title_box=(left,top,left+width,top+height)
         ratio=frame.shape[1]/W
         left,top,width,height=[round(v*ratio) for v in (left,top,width,height)]
-        if (getattr(self,"title_source",None) is not title or
-                self.title_shape.shape!=(height,width)):
-            self.title_source=title
-            self.title_shape=cv2.resize(title,(width,height),interpolation=cv2.INTER_LINEAR)
-            self.shadow=cv2.GaussianBlur(self.title_shape,(0,0),6*ratio).astype("float32")/255
-        shape=self.title_shape
         # A 512-row mask scales exactly to half of an even-height canvas.
         # Keep a bilinear guard band below the title. Fall back for other layouts.
         h,w=frame.shape[:2]
@@ -197,13 +215,29 @@ class Camera:
         if getattr(self,"matte_input",None) is not alpha or self.matte.shape[::-1]!=size:
             self.matte_input=alpha
             self.matte=cv2.resize(alpha[:256] if half else alpha,size,dst=getattr(self,"matte",None))
+        if design:
+            from blueprint import title_fit
+            if not age or jump or not hasattr(self,"title_fit"):
+                self.title_fit=title_fit(title,self.matte,left,top,width,height,ratio)
+            factor,anchor,y=self.title_fit
+            if y is not None:
+                width,height=max(1,round(width*factor)),max(1,round(height*factor))
+                left=round((w-width)*anchor)
+                top=y
+                self.title_box=tuple(round(v/ratio) for v in (left,top,left+width,top+height))
+        if (getattr(self,"title_source",None) is not title or
+                self.title_shape.shape!=(height,width)):
+            self.title_source=title
+            self.title_shape=cv2.resize(title,(width,height),interpolation=cv2.INTER_LINEAR)
+            self.shadow=cv2.GaussianBlur(self.title_shape,(0,0),6*ratio).astype("float32")/255
+        shape=self.title_shape
         matte = self.matte[top:top+height,left:left+width]
         bg = 1-np.clip((matte-.15)/.68,0,1)
-        # When there is no headroom, omit an unreadable title. The full
-        # foreground subtitle remains visible regardless of framing.
         visible=(bg*shape).sum()/max(1,shape.sum())
         if not age or jump or not hasattr(self,"hide"):
             self.hide=visible<.66
+        elif design and visible>.76:
+            self.hide=False
         elif visible<.56:
             self.hide=True
         if self.hide:
@@ -221,7 +255,14 @@ class Camera:
         keep=1-a
         blended=cv2.multiply(region,cv2.merge([shade]*3),dtype=cv2.CV_32F)
         cv2.multiply(blended,cv2.merge([keep]*3),dst=blended)
-        ink=cv2.multiply(cv2.merge([a]*3),tuple(map(float,self.profile["accent"][::-1])))
+        if design:
+            from blueprint import title_color
+            if not age or jump or not hasattr(self,"title_rgb"):
+                self.title_rgb=title_color(design["rgb"],region,bg,shape)
+            rgb=self.title_rgb
+        else:
+            rgb=self.profile["accent"]
+        ink=cv2.multiply(cv2.merge([a]*3),tuple(map(float,rgb[::-1])))
         region[:]=cv2.add(blended,ink)
 
 
@@ -268,6 +309,9 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
     spans, total = decision["spans"], decision["frames"]
     events=[e for e in decision["events"] if not e.get("covered")]
     zoom=movement(events,spans,total,style)
+    if decision.get("reference_zoom"):
+        ticks,values=zip(*decision["reference_zoom"])
+        zoom+=np.interp(np.arange(total),ticks,values)
     beats=[e["frame"] for e in events]
     if preview:
         scale=min(1,960/h,1600/w)
@@ -299,17 +343,23 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
     decode = ["ffmpeg","-v","error","-nostdin","-threads",str(min(3,threads)),"-ss",str(start+first/FPS),"-i",str(source),
               "-an","-vf",conversion+select,"-fps_mode","passthrough",
               "-frames:v",str(needed),"-f","rawvideo","-pix_fmt","bgr24","pipe:1"]
+    if segments:
+        # A resumed decode skips the earlier frames. Keep conversion independent
+        # of filter worker scheduling and SIMD rounding at slice boundaries.
+        decode[1:1]=["-filter_threads","1","-sws_flags","+accurate_rnd+bitexact"]
     canvas=tuple(decision["render_size"]) if decision["render_size"][0]>1080 else (W,H)
     size="540x960" if preview else "%dx%d"%canvas
     filters=[]
     if decision["render_size"][0]==720:
-        filters.append("scale=720:1280:flags=area")
+        filters.append("scale=720:1280:flags=area"+("+accurate_rnd+bitexact" if segments else ""))
     filters.append("format=yuv420p")
     # Independent CPU segments need deterministic lookahead across restarts.
     encoder_threads=1 if segments else min(4,threads)
     codec=(["-c:v","h264_nvenc","-preset","p4","-rc","vbr","-cq","21","-b:v","0"]
            if encoder=="nvenc" else ["-c:v","libx264","-crf","18","-preset","veryfast","-threads",str(encoder_threads)])
-    encode = ["ffmpeg","-y","-v","error","-nostdin","-filter_threads",str(min(3,threads)),"-f","rawvideo","-s",size,"-r",str(rate),
+    # Keep swscale slice boundaries fixed across changes in available RAM.
+    filter_threads=1 if segments else min(3,threads)
+    encode = ["ffmpeg","-y","-v","error","-nostdin","-filter_threads",str(filter_threads),"-f","rawvideo","-s",size,"-r",str(rate),
               "-pix_fmt","bgr24","-i","pipe:0","-i","mix.wav","-vf",",".join(filters),
               *codec,
               "-c:a","aac","-b:a","160k","-movflags","+faststart","short.mp4"]
@@ -323,10 +373,14 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
             v = mp.tasks.vision
             check("face.tflite")
             face = ctx.enter_context(v.FaceDetector.create_from_model_path(str(CACHE/"face.tflite")))
-            if titles:
+            if titles or decision.get("flowers"):
                 check("person.tflite")
                 person = ctx.enter_context(v.ImageSegmenter.create_from_model_path(str(CACHE/"person.tflite")))
         camera = Camera(mp,face,person,(h,w),style)
+        camera.floral=None
+        if decision.get("flowers"):
+            from floral import Exposure
+            camera.floral=Exposure(decision["flowers"],decision.get("grade") is not None)
         camera.canvas=canvas
         camera.recycle_canvas=not budget["low_memory"]
         camera.stabilizer=render_compute.Stabilizer() if decision.get("stabilize") else None
@@ -392,16 +446,27 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                 if decision.get("zoom_keys"):
                     z+=motion.key_value(decision["zoom_keys"],t,[0])[0]
                 frame,head=camera.crop(frame,t,event,jump,z)
+                if camera.floral:
+                    matte=None
+                    if person:
+                        small=cv2.resize(frame,(288,512),interpolation=cv2.INTER_AREA)
+                        result=person.segment(picture(mp,small))
+                        matte=result.confidence_masks[0].numpy_view().reshape(512,288)
+                    frame=camera.floral.paint(frame,t,camera.eyes,matte)
+                    text.mark("Flowers",i)
                 camera.title_box=None
                 for at,mask,end in titles:
                     if at<=t<end:
-                        camera.layer(frame,mask,t-at,head,end-at,jump)
+                        design=decision["titles"][title_ids[at]-1].get("design")
+                        camera.layer(frame,mask,t-at,head,end-at,jump,design)
                         if camera.title_box:
                             text.mark(f"Title {title_ids[at]}",i)
                         break
                 shot=next((s for s in decision["cutaways"] if s["frame"]<=t<s["end"]),None)
                 previous=fx.count
                 frame=fx.apply(frame,t,source_tick,event)
+                if fx.transition.window_drawn:
+                    text.mark(f"Text window {event['frame']}",i)
                 if fx.count>previous and shot:
                     text.mark(f"Insert {decision['cutaways'].index(shot)+1}",i)
                 reset=jump or shot is not last_shot

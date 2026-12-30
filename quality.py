@@ -302,6 +302,11 @@ def coverage_issues(plan,drawn):
         compare(name,first,last)
     for i,(first,last) in enumerate(caption_ranges(plan)):
         compare(f"Caption {i+1}",first,last)
+    if plan.get("flowers"):
+        compare("Flowers",0,len(ticks))
+    for e in plan.get("events",[]):
+        if e["kind"]=="type-window" and not e.get("covered"):
+            check(f"Text window {e['frame']}",e["frame"],e["frame"]+e.get("duration",8))
     for key,label in [("titles","Title"),("cutaways","Insert"),("callouts","Graphic")]:
         for i,c in enumerate(plan.get(key,[])):
             end=c.get("end",c["frame"]+29)

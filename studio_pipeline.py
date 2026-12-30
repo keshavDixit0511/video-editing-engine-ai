@@ -14,6 +14,7 @@ import decisions
 import director_fx
 from local_analysis import offline, signature, transcribe
 import manual_media
+import floral
 import motion
 import accents
 import tracks
@@ -38,6 +39,7 @@ def validate(plan,style,audio,assets):
         raise SystemExit(f"Check Tracks — {error}") from error
     spans=plan["spans"]
     total=plan["frames"]
+    floral.validate(plan.get("flowers"),total)
     if (not spans or not 1<=total<=5400 or sum(b-a for a,b in spans)!=total
             or any(not 0<=a<b<=len(audio) for a,b in spans)
             or any(a<c for (_,c),(a,_) in zip(spans,spans[1:]))):
@@ -69,7 +71,13 @@ def validate(plan,style,audio,assets):
     for title in plan["titles"]:
         if not 0<=title["frame"]<total or not title["word"].strip() or len(title["word"])>32:
             raise SystemExit("Check the headline text or timing.")
-    for name,count in (("zoom_keys",2),("area_keys",5),("track_keys",5)):
+        design=title.get("design")
+        if design and not (190<=design["height"]<=410 and .39<=design["x"]<=.61 and .16<=design["y"]<=.33
+                           and -1<=design["drift"]<=1 and len(design["rgb"])==3 and all(0<=x<=255 for x in design["rgb"])):
+            raise SystemExit("Invalid reference title settings.")
+    if any(not 0<=v<=.045 for _,v in plan.get("reference_zoom",[])):
+        raise SystemExit("Invalid reference zoom.")
+    for name,count in (("reference_zoom",2),("zoom_keys",2),("area_keys",5),("track_keys",5)):
         last=-1
         for key in plan.get(name,[]):
             if len(key)!=count or not last<key[0]<total:
@@ -178,7 +186,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
     audio=tl.read_audio(audiofile)
     ident=dict(file=source,start=args.start,duration=samples/tl.RATE,channels=channels)
     silent=not audio.any()
-    model_free=silent or args.model_free or bool(report and report["timeline"].get("model_free"))
+    flower_mode=getattr(args,"flowers","auto")
+    model_free=args.model_free or (report["timeline"].get("model_free",False) if report else silent)
     observations=(manual_media.measure(take,args.start,ident["duration"]) if model_free
                   else offline("scan",work,dict(**ident,dims=dims)))
     if report is not None:
@@ -208,15 +217,25 @@ def process(args,work,report,refs,cuts,fixes,meter):
             style=obj.get("style",obj)
             style.setdefault("typeface","Segoe UI Black")
         elif refs:
-            library=reference_library.candidates(refs,take)
+            frame_paths={} if getattr(args,"blueprint",False) else None
+            library=reference_library.candidates(refs,take,frame_paths=frame_paths)
         else:
             style=art.standalone("clean" if args.look=="auto" else args.look)
-        transcript=(manual_media.subtitles(take,args.start,ident["duration"]) if model_free
+        profiles=[item[0] for item in library] if refs else style.get("measurements",[])
+        # Music edits need no speech model. Retain sidecar subtitles and vision tracking.
+        portrait=flower_mode=="on" or (flower_mode=="auto" and bool(profiles) and all(p.get("floral") for p in profiles))
+        transcript=(manual_media.subtitles(take,args.start,ident["duration"]) if model_free or portrait
                     else transcribe(audiofile,work,args.language,args.hint,ident))
+        if not transcript["segments"] and flower_mode=="auto" and any(p.get("floral") for p in profiles):
+            transcript=manual_media.subtitles(take,args.start,ident["duration"])
+            portrait=True
+        if portrait:
+            model_free=args.model_free
+            transcript["preserve_timing"]=True
         whole=[(math.ceil(a*tl.FPS)/tl.FPS,math.floor(b*tl.FPS)/tl.FPS) for a,b in cuts]
         spans,words,changes,review,story=decisions.editorial(audio,transcript,observations,args.seconds,
-            whole,args.keep_retakes or model_free,args.best,args.tight and not model_free)
-        if args.start and not model_free and words:
+            whole,args.keep_retakes or model_free or portrait,args.best,args.tight and not (model_free or portrait))
+        if args.start and not model_free and not portrait and words:
             review.append([0,"Check the first word. Speech recognition starts at the selected time."])
         if fixes:
             for w in words:
@@ -224,7 +243,7 @@ def process(args,work,report,refs,cuts,fixes,meter):
         seconds=sum(b-a for a,b in spans)/tl.FPS
         if refs:
             active=[s for s in observations if any(a<=s["t"]*tl.FPS<b for a,b in spans)]
-            style=reference_library.select(library,words,seconds,active or observations)
+            style=reference_library.select(library,words,seconds,active or observations,frame_paths=frame_paths)
             print("Reference mix:",", ".join(k+" from "+v["reference"] for k,v in style["sources"].items()),flush=True)
         style=decisions.preferences(style,args.pace)
         base_type={k:style[k] for k in ("typeface","font")}
@@ -232,7 +251,7 @@ def process(args,work,report,refs,cuts,fixes,meter):
         story["notes"].append(creative.direct(style,args,"".join(w["word"] for w in words),bool(refs or args.style or args.pace=="learned")))
         reference_rate=(style["sound_reference"]["onset_rate"] if "sound_reference" in style else
                         sum(r.get("onset_rate",0) for r in style["measurements"])/len(style["measurements"]))
-        music,beats=short_sound.choose(ROOT,args.music,seconds,style["shot"],reference_rate)
+        music,beats=short_sound.choose(ROOT,"off" if portrait and args.music=="auto" else args.music,seconds,style["shot"],reference_rate)
         offset,beats=short_sound.align(beats,spans)
         if refs:
             style["sections"]=reference_library.sections(style,words,seconds)
@@ -242,12 +261,14 @@ def process(args,work,report,refs,cuts,fixes,meter):
             plan=decisions.arrange(words,spans,style,observations,beats,not args.no_titles)
         plan["frame_cuts"]=render_clock.manual_edges(spans,cuts)
         plan["model_free"]=model_free
+        if portrait and not transcript["segments"]:
+            plan["captions_disabled"]=True
         import numpy as np
         peaks=np.sqrt(tl.frame_power(audio))
         wave_scale=max(1,float(np.percentile(peaks,98)))
         plan["waveform"]=np.clip(np.rint(np.sqrt(np.concatenate([peaks[a:b] for a,b in spans])/wave_scale)*10),0,10).astype(int).tolist()
         plan["music_offset"]=offset
-        if not args.no_broll:
+        if not args.no_broll and not portrait:
             plan["cutaways"]=director_fx.cutaways(args.broll,plan,work)
         if style.get("layout"):
             import style_layout
@@ -258,17 +279,38 @@ def process(args,work,report,refs,cuts,fixes,meter):
             story["notes"].append(f"Reused saved motion. {slots} slots available in Template for your own text or media.")
         if getattr(args,"polish",False):
             story["notes"].append(presets.polish(plan,style,observations))
+        if getattr(args,"blueprint",False):
+            import blueprint
+            if not style.get("blueprint"):
+                raise SystemExit("Choose a style saved with Frame Blueprint or select a video reference.")
+            summary=blueprint.apply(plan,style,observations,not args.no_titles)
+            if not portrait:
+                story["notes"].append(summary)
+        match=max((p for p in style["measurements"] if p.get("floral")),
+                  key=lambda p:p["floral"].get("petals",0),default=None)
+        if flower_mode=="on" or (flower_mode=="auto" and match):
+            profile=match["floral"] if match else dict(intensity=.55)
+            reason="Manual selection"
+            if flower_mode=="auto":
+                evidence="saved floral template" if profile.get("saved") else f"{profile['petals']} petal-shaped highlight changes"
+                reason=f"{match['reference']} ({evidence})"
+            style["flower_reason"]=reason
+            if portrait:
+                plan["events"]=[e for e in plan["events"] if e.get("reason")=="saved reference"]
+                args.no_clean=True
+            story["notes"].append(floral.arrange(plan,profile))
+            print("Flowers:",reason,flush=True)
         plan["grade"]=None if args.no_grade else director_fx.grade(observations,style)
         for hook in story["hook_options"]:
             for field in ("start","end"):
                 hook[field]=round(hook[field]+args.start,3)
         if sum(s["turn"] for s in observations)>len(observations)*.22:
             review.append([0,"Frequent head turns. Review framing."])
-        controls={"polish":getattr(args,"polish",False),"model-free":model_free,"preset":args.preset,"motion":args.motion,"grade":args.grade,"font":args.font,
+        controls={"flowers":flower_mode,"blueprint":getattr(args,"blueprint",False),"polish":getattr(args,"polish",False),"model-free":model_free,"preset":args.preset,"motion":args.motion,"grade":args.grade,"font":args.font,
                   "language":args.language or "auto","pace":args.pace,"remove":", ".join(args.remove),
                   "fix":", ".join(args.fix),"no-broll":args.no_broll,"no-titles":args.no_titles,
                   "tight":args.tight,"best":args.best}
-        backend=("SRT" if transcript["segments"] else "Off") if model_free else "Faster Whisper small, INT8"
+        backend=("SRT" if transcript["segments"] else "Off") if model_free or portrait else "Faster Whisper small, INT8"
         report=dict(source=take.name,style=style,timeline=plan,story=story,speech_backend=backend,
             recipe=dict(controls=controls,base_type=base_type,refs=[str(p.resolve()) for p in args.ref or []],
                         speaker=args.speaker,take=str(take),signature=source,start=args.start,seconds=args.seconds,window=window,
@@ -280,6 +322,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
             caption_fixes=fixes,original_transcript=transcript["text"])
     import projects
     projects.identify(report)
+    if plan.get("blueprint_version"):
+        plan["auto_caption_motion"]=report["recipe"].get("controls",{}).get("motion","auto")=="auto"
     if model_free:
         plan["model_free"]=True
         plan["titles"]=[]
@@ -306,6 +350,10 @@ def process(args,work,report,refs,cuts,fixes,meter):
         report["graphics_notes"].append(f"{len(plan['template_slots'])} empty Template slots will be skipped on export.")
     if silent:
         report["graphics_notes"].append("No recorded sound. Using visual timing and any supplied subtitles.")
+    if plan.get("flowers"):
+        report["graphics_notes"].append("Flowers. "+style.get("flower_reason","Manual selection"))
+        if model_free:
+            report["graphics_notes"].append("Using a fixed flower position without face tracking or background segmentation.")
     if model_free:
         report["graphics_notes"].append("Center crop with a fixed text exclusion zone. Use Frames to protect additional areas.")
         if not plan["captions"] and not plan.get('captions_disabled'):
@@ -359,10 +407,16 @@ def process(args,work,report,refs,cuts,fixes,meter):
             stats=render_resume.reuse_picture(work,key,audio_hash)
         if stats is None:
             titles=short_type.title_masks(work,style,plan["titles"],plan["render_size"][0])
+            if any(e["kind"]=="type-window" for e in plan["events"]):
+                import blueprint
+                windows=blueprint.window_masks(work,plan,style)
+            else:
+                windows={}
         repaired=False
         resumed=0
         while stats is None:
             fx=director_fx.Effects(plan,args.broll,style,observations)
+            fx.transition.windows=windows
             print("Rendering with",attempt,flush=True)
             try:
                 stats=short_visuals.frames(work,take,args.start,dims,titles,style,plan,fx,attempt,args.preview,tiles)

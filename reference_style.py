@@ -66,6 +66,8 @@ def sample(path):
            "-t","45","-an","-vf","scale=160:160:force_original_aspect_ratio=decrease,select='gt(scene,0.26)',showinfo",
            "-f","null","-"]
     cuts, motion, bands, colors, text_colors = [], [], [], [], []
+    import floral
+    petals=[]
     path_motion=[]
     text_times=[]
     last = None
@@ -78,6 +80,7 @@ def sample(path):
             if not buf:
                 break
             frame = np.frombuffer(buf,np.uint8).reshape(480,270,3)
+            petals.append(floral.thumbnail(frame))
             gray = cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
             thumb = cv2.resize(gray,(54,96),interpolation=cv2.INTER_AREA)
             if last is not None:
@@ -143,7 +146,7 @@ def sample(path):
     heights=[float(b[1]) for b in bands]
     travel=[abs(row[1])+abs(row[2])+abs(row[3]) for row in path_motion]
     bursts=[sum(1 for j,m in enumerate(motion) if abs((j+1)/5-t)<=.21 and m>15) for t in cuts]
-    return dict(text_occupancy=round(len(text_times)/max(1,(i+1)//2),3),
+    return dict(floral=floral.detect(petals),text_occupancy=round(len(text_times)/max(1,(i+1)//2),3),
                 text_hierarchy=round(float(np.percentile(heights,90)/max(.001,size)),2) if heights else 1,
                 transition_window=round(float(np.median(bursts or [1]))*.2,2),
                 acceleration=round(float(np.median(np.abs(np.diff(travel)))),4) if len(travel)>1 else 0,

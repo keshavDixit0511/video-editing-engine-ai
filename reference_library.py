@@ -48,9 +48,15 @@ def template(report):
         profile["onset_rate"]=len(timeline["music_beats"])/profile["seconds"]
     from style_layout import capture
     out["layout"]=capture(timeline)
+    if style.get("blueprint"):
+        out["blueprint"]=deepcopy(style["blueprint"])
     for k in ("grade_amount","strong_outline"):
         if k in style:
             out[k]=style[k]
+    if timeline.get("flowers"):
+        effect=timeline["flowers"]
+        profile["floral"]=dict(times=[round(t/30,3) for t in effect["ticks"][:-1]],
+                               intensity=effect["intensity"],saved=True)
     out["measurements"]=[profile]
     return out
 
@@ -110,7 +116,7 @@ def cached_digest(path,cache):
     return value
 
 
-def candidates(paths,take,cache=None):
+def candidates(paths,take,cache=None,*,frame_paths=None):
     import reference_style
     cache=cache or ROOT/".cache"/"references"
     cache.mkdir(parents=True,exist_ok=True)
@@ -130,7 +136,7 @@ def candidates(paths,take,cache=None):
             if original:
                 profile=original["measurements"][0]
             else:
-                saved=cache/(identity+".v4.json")
+                saved=cache/(identity+".v5.json")
                 if saved.exists():
                     profile=json.loads(saved.read_text(encoding="utf8"))
                 else:
@@ -144,16 +150,20 @@ def candidates(paths,take,cache=None):
             if profile["seconds"]<.6:
                 continue
             settings=original or reference_style.combine([profile])
+            if frame_paths is not None:
+                frame_paths[id(profile)]=path
             items.append((profile,settings,bool(original)))
             seen.add(identity)
         except (OSError,ValueError,KeyError,TypeError,IndexError,subprocess.CalledProcessError,SystemExit) as e:
             print("Skipping reference",path.name,str(e),flush=True)
-    if len(items)<2:
+    if frame_paths is not None and not items:
+        raise SystemExit("Frame Blueprint needs a readable reference distinct from your take.")
+    if frame_paths is None and len(items)<2:
         raise SystemExit("Add at least two distinct readable reference videos. Duplicate copies and your raw take do not count.")
     return items
 
 
-def select(items,words,seconds,observations):
+def select(items,words,seconds,observations,*,frame_paths=None):
     """Score each role against this take, and avoid one previous edit crowding out all originals."""
     speed=len(words)/max(1,seconds) if words else 2.4
     target=max(1.25,min(4.1,6.3/max(speed,1)))
@@ -188,7 +198,7 @@ def select(items,words,seconds,observations):
     result={}
     for role,fields in ROLES.items():
         pool=list(range(len(items)))
-        if role=="Captions":
+        if role=="Captions" and len(items)>1:
             pool=[i for i in pool if i not in selected]
             if originals and not selected.intersection(originals):
                 pool=originals
@@ -210,6 +220,12 @@ def select(items,words,seconds,observations):
         p,s,_=items[i]
         rank=1+sum(other[role]>scores[i][role] for other in scores)
         if role=="Pacing":
+            if frame_paths is not None:
+                import blueprint
+                try:
+                    result["blueprint"]=blueprint.extract(frame_paths[id(p)])
+                except (ValueError,OSError,blueprint.cv2.error) as error:
+                    raise SystemExit(f"Frame Blueprint analysis failed: {error}") from error
             edges=[0,*p.get("cuts",[]),p["seconds"]]
             lengths=[b-a for a,b in zip(edges,edges[1:]) if .33<=b-a<=12]
             if len(lengths)>=2:
@@ -220,7 +236,7 @@ def select(items,words,seconds,observations):
         elif role=="Captions":
             lane=s["caption_y"]
             overlap=sum(abs(y-lane)<.1 for y in hands)
-            why=("Best eligible match after excluding the pacing clip. "
+            why=(("Best eligible match after excluding the pacing clip. " if len(items)>1 else "Single reference. ")
                  + ("Limited text detected, so default sizing applies. " if p["caption_samples"]<3 and not items[i][2] else "")
                  + f"{s['words']} words per group. "
                  + (f"{overlap} of {len(hands)} hand positions near the initial line." if hands else "No hand points detected."))
