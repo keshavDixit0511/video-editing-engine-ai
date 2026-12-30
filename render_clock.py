@@ -178,12 +178,67 @@ def schedule(plan):
     for a,b in plan["spans"]:
         end = round((offset+b-a)*rate/FPS)
         first = round((a-base)*rate/FPS)
+        limit = max(first,round((b-base)*rate/FPS)-1)
         for k in range(previous,end):
             if k in excluded:
                 continue
             tick = min(b-a-1e-6,max(0,k*FPS/float(rate)-offset))
-            yield first+k-previous, round(offset+tick,8), round(a+tick,8), k==previous or k-1 in excluded
+            yield min(limit,first+k-previous), round(offset+tick,8), round(a+tick,8), k==previous or k-1 in excluded
         offset += b-a
         previous = end
     if previous-len(excluded) != count:
         raise SystemExit("Frame schedule does not match the timeline.")
+
+def audit_schedule(plan,rows):
+    """Cross-check each decoder index against the allowed source interval."""
+    if len(rows)!=plan["render_frames"]:
+        raise SystemExit("Incorrect output frame count.")
+    rate=Fraction(plan["render_rate"])/FPS
+    spans=iter(plan["spans"])
+    a,b=next(spans)
+    base=a
+    previous=-1
+    offset=0
+    low,high=0,max(1,round((b-base)*rate))
+    for i,(index,tick,source,_) in enumerate(rows):
+        while source>=b:
+            offset+=b-a
+            a,b=next(spans,(0,float("inf")))
+            if b==float("inf"):
+                raise SystemExit("Frame past the recording.")
+            low=round((a-base)*rate)
+            high=max(low+1,round((b-base)*rate))
+        if index<previous or not low<=index<high or source<a or abs(source-a+offset-tick)>1e-5:
+            raise SystemExit(f"Source mapping outside the retained shot at output frame {i}.")
+        previous=index
+
+
+def source_filter(plan):
+    """Reject discarded PTS before FFmpeg can resample or interpolate them."""
+    spans=plan["spans"]
+    base=spans[0][0]
+    offset=0
+    intervals=[]
+    cuts=all_cuts(plan)
+    for a,b in spans:
+        pos=offset
+        end=offset+b-a
+        for left,right in cuts:
+            if left>=end:
+                break
+            if right<=pos:
+                continue
+            if left>pos:
+                intervals.append((a-base+pos-offset,a-base+left-offset))
+            pos=min(end,right)
+        if pos<end:
+            intervals.append((a-base+pos-offset,b-base))
+        offset=end
+    if not intervals:
+        raise SystemExit("No retained source intervals.")
+    if len(intervals)==1 and not cuts and len(spans)==1:
+        return f"trim=end={intervals[0][1]/FPS:.9f},"
+    terms=[f"gte(t,{a/FPS-1e-6:.8f})*lt(t,{b/FPS-1e-6:.8f})" for a,b in intervals]
+    while len(terms)>1:
+        terms=["("+"+".join(terms[i:i+16])+")" for i in range(0,len(terms),16)]
+    return "select='" + terms[0]+"',"

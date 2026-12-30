@@ -1,5 +1,17 @@
 # Reels Studio engineering review
 
+## 2.3 RC release checks
+
+Run `python -m unittest discover`, `python studio.py --check` and `python verify_exports.py` in the configured Windows environment. The last command creates disposable clips. It checks single-frame captions, excluded source colors at eight output rates, recovery after a deliberate interruption and the 56-case export matrix.
+
+The RC2 failure fixture is green except for red frames 15–21 and 38–42 at 30 fps. Previously, red survived at zero-based frame 24 of a 24 fps export. The renderer now filters rejected source timestamps before resampling, bounds the decoder index per retained shot, verifies the schedule separately and compares decoded samples around cuts. The synthetic color check supplies an independent source reference. Ordinary exports cannot establish editorial intent or guarantee every source timestamp in a damaged file.
+
+Draft settings now use the same preparation function in Studio and direct plan rendering. Rebuild-only changes stop batch export with an explanation. Split audio inherits its original outer fades. Preview keys include project identity. Portable recovery permits missing assets while still rejecting changed existing files. Cache storage and recovery files contain private material.
+
+The practice reel used 600 frames at 1080 × 1920 and 120 fps with two references. Fast Anything session `mya6jpiz-f7b9e10d53` profiled the saved-plan render in 17.32 seconds. A single measurement does not establish a speedup. Recoverable software exports now use one encoding thread because repeated multithreaded runs produced small differences even with identical raw frame hashes. This can slow longer CPU exports. NVENC and previews keep their existing encoder settings.
+
+Before a stable release, test fresh Windows installation, other GPU drivers, real long phone recordings, multi-speaker scenes, noisy microphones and projects with third-party assets. Verify the live update path only after publishing.
+
 ## 2.2 RC local verification
 
 Run the commands in the 2.1 section. The regression suite includes `test_rc.py` for frame conversion, manual edges, speech boundaries, project state, portable media integrity, template behavior, variants and decoded pixel checks.

@@ -37,6 +37,8 @@ def media(data):
     yield recipe,"take"
     if recipe.get("music"):
         yield recipe,"music"
+    for asset in recipe.get("assets",[]):
+        yield asset,"path"
     for lane in data["timeline"].get("tracks",[]):
         for clip in lane["clips"]:
             yield clip,"path"
@@ -51,12 +53,30 @@ def missing(data):
     return list(dict.fromkeys(result))
 
 
-def portable(data,folder):
+def portable(data,folder,root=None,include_refs=False):
     """Copy only media used in the plan. Resolve paths relative to the plan on load."""
     result=deepcopy(data)
     result.pop("checks",None)
     result.pop("_draft",None)
     result["project_id"]=uuid.uuid4().hex
+    recipe=result["recipe"]
+    if root is not None and "assets" not in recipe:
+        from short_sound import AUDIO
+        extras=[]
+        logo=root/"Brand assets"/"logo.png"
+        if logo.is_file():
+            extras.append(dict(kind="logo",path=str(logo)))
+        if recipe.get("sfx"):
+            extras.extend(dict(kind="sound",path=str(p),name=p.name)
+                          for p in sorted((root/"Sound effects").glob("*")) if p.is_file() and p.suffix.lower() in AUDIO)
+        recipe["assets"]=extras
+    if include_refs:
+        assets=recipe.setdefault("assets",[])
+        if not any(a["kind"]=="reference" for a in assets):
+            assets.extend(dict(kind="reference",path=str(p)) for p in recipe.get("refs",[]) if Path(p).is_file())
+    else:
+        if "assets" in recipe:
+            recipe["assets"]=[a for a in recipe["assets"] if a["kind"]!="reference"]
     if missing(result):
         raise ValueError("Relink missing files before copying.")
     directory=folder/"media"
@@ -85,7 +105,7 @@ def portable(data,folder):
     return target
 
 
-def resolve(data,path):
+def resolve(data,path,recover=False):
     manifest=data.get("portable_media")
     if manifest is None:
         return data
@@ -97,6 +117,10 @@ def resolve(data,path):
         entry=(path.parent/value if key else folder/value).resolve()
         if entry.parent!=folder or entry.name not in manifest:
             raise ValueError("Unexpected portable media path.")
+        if recover and not entry.exists():
+            if key:
+                row[key]=str(entry)
+            continue
         if entry not in verified:
             with entry.open("rb") as stream:
                 if hashlib.file_digest(stream,"sha256").hexdigest()!=manifest[entry.name]:
@@ -104,7 +128,8 @@ def resolve(data,path):
             verified.add(entry)
         if key:
             row[key]=str(entry)
-    data["recipe"].update(broll=str(folder),signature=signature(data["recipe"]["take"]))
+    data["recipe"].update(broll=str(folder),signature=signature(data["recipe"]["take"]) if Path(data["recipe"]["take"]).is_file() else None)
+    data["recipe"]["refs"]=[a["path"] for a in data["recipe"].get("assets",[]) if a["kind"]=="reference"]
     data.pop("portable_media")
     return data
 
@@ -124,7 +149,7 @@ def manage(ui,root):
         if path:
             dialog.destroy()
             ui.load(Path(path))
-    def copy():
+    def copy(include_refs=False):
         destination=filedialog.asksaveasfilename(parent=dialog,title="Name a new project folder",initialdir=root/"export")
         if not destination:
             return
@@ -132,7 +157,7 @@ def manage(ui,root):
             plan=ui.prepared(ui.current_settings())
             folder=Path(destination)
             folder.mkdir()
-            path=portable(plan,folder)
+            path=portable(plan,folder,root,include_refs)
             status.set("Project copied to "+str(path))
         except (OSError,ValueError) as err:
             status.set(str(err))
@@ -161,6 +186,8 @@ def manage(ui,root):
             if not messagebox.askokcancel("Relink","Use these files with existing timings? Check sync before sharing.",parent=dialog):
                 return
             dialog.destroy()
+            if any(a["kind"]=="reference" for a in recipe.get("assets",[])):
+                recipe["refs"]=[a["path"] for a in recipe["assets"] if a["kind"]=="reference"]
             values=ui.current_settings()
             base=ui.settings.copy()
             for key in ("take","music"):
@@ -168,19 +195,109 @@ def manage(ui,root):
                     if values[key]==base[key]:
                         values[key]=recipe[key]
                     base[key]=recipe[key]
+            if recipe.get("refs")!=ui.data["recipe"].get("refs"):
+                if values["ref"]==base["ref"]:
+                    values["ref"]="|".join(recipe["refs"])
+                base["ref"]="|".join(recipe["refs"])
             ui.restore_controls(dict(base=base,values=values))
             ui.data=data
             ui.edited("Media relinked. Check timing in Preview.")
         except (ValueError,OSError) as err:
             status.set(str(err))
+    def compare():
+        path=filedialog.askopenfilename(parent=dialog,initialdir=root/"export",filetypes=[("Studio plans","*.edit.json")])
+        if path:
+            try:
+                other=materialize(json.loads(Path(path).read_text("utf8")))
+                current=ui.prepared(ui.current_settings())
+                status.set(compare_versions(current,other))
+            except (OSError,KeyError,ValueError,TypeError) as err:
+                status.set(str(err))
     def action(label,cmd):
         tk.Button(dialog,text=label,command=cmd).pack(fill="x",padx=16,pady=4)
     action("Open draft or revision",revisions)
     if ui.data:
         files=missing(ui.data)
         status.set("Missing files — "+", ".join(p.name for p in files) if files else
-                   "Portable copies include the original recording and timeline media. Review private content before sharing.")
+                   "Portable copies include the original recording, timeline media, logo and local sound library when SFX is enabled. Check private content before sharing.")
         action("Save named version",lambda:(dialog.destroy(),ui.save()))
         action("Copy portable project",copy)
+        action("Copy with selected references and assets",lambda:copy(True))
         action("Relink files",relink)
+        action("Compare with another version",compare)
+    action("Storage and recent exports",lambda:status.set(storage(root)))
     action("Close",dialog.destroy)
+
+
+def prepare(data,base,settings):
+    import art_direction as art
+    changed={k for k in settings if k!="template-mode" and settings[k]!=base.get(k)}
+    if changed-{"look","speaker","platform","fps","width","interpolate","ramp","font","motion","grade","benchmark-gpu","stabilize"}:
+        raise ValueError("Source or timing settings changed. Restore the original settings or build a new plan.")
+    data=deepcopy(data)
+    if changed:
+        if "platform" in changed:
+            data["timeline"]["platform"]=settings["platform"]
+            data["timeline"].pop("caption_anchors",None)
+
+        for key in ("benchmark-gpu","stabilize","ramp","interpolate"):
+            if key in settings:
+                data["timeline"][key]=settings[key]
+        if "fps" in settings:
+            data["timeline"]["export_fps"]=settings["fps"]
+        if "width" in settings:
+            data["timeline"]["export_width"]=int(settings["width"])
+        for k in ("look","speaker"):
+            if k in changed:
+                art.override(data,k,settings[k])
+        controls=data["recipe"].setdefault("controls",{})
+        for key in ("font","motion","grade"):
+            if key in changed:
+                controls[key]=settings[key]
+        if "font" in changed or ("look" in changed and settings["font"]!="auto"):
+            face=data["recipe"].get("base_type",{}).get("typeface","Segoe UI Black")
+            data["style"]["typeface"]=face if settings["font"]=="auto" else settings["font"]
+            data["timeline"].pop("caption_anchors",None)
+        if "motion" in changed:
+            data["style"]["caption_motion"]=settings["motion"]
+        if "grade" in changed:
+            data["style"]["grade_name"]=settings["grade"]
+            data["style"].pop("grade_amount",None)
+        data.pop("checks",None)
+        if not changed.intersection({"speaker","look","font","grade","motion","platform"}):
+            return data
+        try:
+            art.arrange_graphics(data["timeline"],data["recipe"].get("speaker",""))
+        except SystemExit as e:
+            raise ValueError(str(e)) from e
+    return data
+
+
+def materialize(data):
+    draft=data.pop("_draft",None)
+    return prepare(data,draft["base"],draft["values"]) if draft else data
+
+def compare_versions(current,other):
+    a,b=current["timeline"],other["timeline"]
+    keys=("captions","events","titles","tracks","cutaways","frame_cuts","callouts","spans","zoom_keys")
+    changes=[f"{k.replace('_',' ')} ({len(a.get(k,[]))} vs {len(b.get(k,[]))})"
+             for k in keys if a.get(k,[])!=b.get(k,[])]
+    if current.get("style")!=other.get("style"):
+        changes.append("style")
+    for k in ("export_width","export_fps","platform","base_volume"):
+        if a.get(k)!=b.get(k):
+            changes.append(f"{k.replace('_',' ')} ({a.get(k)} vs {b.get(k)})")
+    return "Changed from current to selected\n"+", ".join(changes) if changes else "No differences in the compared timeline and style fields."
+
+
+def storage(root):
+    entries=[]
+    for folder in ("export",".studio/projects",".work/checkpoints",".work/last-segments",".work/proxies"):
+        try:
+            size=sum(p.stat().st_size for p in (root/folder).rglob("*") if p.is_file())
+            entries.append(f"{folder} · {size/2**20:.1f} MiB")
+        except OSError:
+            entries.append(folder+" · unavailable")
+    entries.append(f"Free disk · {shutil.disk_usage(root).free/2**30:.1f} GiB")
+    latest=sorted((root/"export").glob("*.mp4"),key=lambda p:p.stat().st_mtime,reverse=True)
+    return "\n".join(entries+["Recent exports and previews"]+[p.name for p in latest[:5]])

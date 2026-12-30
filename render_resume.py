@@ -72,6 +72,7 @@ class Segments:
         self.objects=None
         self.proc=None
         files=[Path(source),Path(__file__).parent/"Brand assets"/"logo.png"]
+        files.extend(Path(a["path"]) for a in plan.get("project_assets",[]))
         files.extend(fx.folder/s["asset"] for s in plan["cutaways"])
         files.extend(Path(c["path"]) for lane in plan.get("tracks",[]) for c in lane["clips"])
         files.extend(sorted(Path(__file__).parent.glob("*.py")))
@@ -231,6 +232,7 @@ def picture_key(plan,style,take,start,folder,observations,encoder):
             "allow_silence","normalization","hum_hz","cleanup_frames","tracks","music_offset","template_slots","waveform"}}
     visual["tracks"]=[lane for lane in plan.get("tracks",[]) if lane["kind"]=="Video" and not lane.get("off")]
     files=[Path(take),Path(__file__).parent/"Brand assets"/"logo.png"]
+    files.extend(Path(a["path"]) for a in plan.get("project_assets",[]))
     files.extend(folder/s["asset"] for s in plan["cutaways"])
     files.extend(Path(c["path"]) for lane in visual["tracks"] for c in lane["clips"])
     files.extend(sorted(Path(__file__).parent.glob("*.py")))
@@ -269,3 +271,46 @@ def remember_picture(root,label):
         atomic(root/".work"/"last-picture.json",json.dumps(record).encode())
     except (KeyError,OSError,ValueError):
         pass
+
+def preview_proxy(work,cmd,source,metrics):
+    """Locally cache the exact BGR frames of a preview. Never feed a final render."""
+    import shutil
+    folder=work.parent/"proxies"
+    metrics["proxy"]="bypassed"
+    try:
+        folder.mkdir(exist_ok=True)
+        info=Path(source).stat()
+        key=hashlib.sha256(json.dumps([cmd,info.st_size,info.st_mtime_ns],default=str).encode()).hexdigest()
+        path=folder/(key+".mkv")
+        proof=path.with_suffix(".sha256")
+        if path.exists() and proof.exists() and proof.read_text("ascii")==digest(path):
+            metrics["proxy"]="reused"
+        else:
+            if shutil.disk_usage(folder).free<2*1024**3:
+                return cmd
+            candidate=work/"proxy.mkv"
+            encode=cmd[:cmd.index("-f")]
+            encode[encode.index("-vf")+1]+=",format=bgr24,format=bgr0"
+            subprocess.run([*encode,"-threads","2","-c:v","ffv1","-level","3","-fs",str(512*2**20),
+                            str(candidate)],check=True)
+            count=subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0","-count_packets",
+                                           "-show_entries","stream=nb_read_packets","-of","csv=p=0",str(candidate)])
+            if int(count)!=int(cmd[cmd.index("-frames:v")+1]) or candidate.stat().st_size>512*2**20:
+                return cmd
+            candidate.replace(path)
+            atomic(proof,digest(path).encode("ascii"))
+            metrics["proxy"]="created"
+        path.touch()
+        total=0
+        for item in sorted(folder.glob("*.mkv"),key=lambda p:p.stat().st_mtime,reverse=True):
+            if len(item.stem)!=64 or any(c not in "0123456789abcdef" for c in item.stem):
+                continue
+            total+=item.stat().st_size
+            if total>512*2**20 and item!=path:
+                item.unlink(missing_ok=True)
+                item.with_suffix(".sha256").unlink(missing_ok=True)
+        return ["ffmpeg","-nostdin","-v","error","-threads","2","-i",str(path),"-an","-fps_mode","passthrough",
+                "-f","rawvideo","-pix_fmt","bgr24","pipe:1"]
+    except (OSError,ValueError,subprocess.SubprocessError):
+        metrics["proxy"]="bypassed"
+        return cmd

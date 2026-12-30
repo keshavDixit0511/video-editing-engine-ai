@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-from copy import deepcopy
 import queue
 import shutil
 import art_direction as art
@@ -165,7 +164,7 @@ class Studio:
         self.win=win
         for folder in ("raw videos","style reference","export","B-roll","Music","Sound effects","Brand assets"):
             (ROOT/folder).mkdir(exist_ok=True)
-        win.title("Reels Studio 2.2 RC2   /   Auto Mix")
+        win.title("Reels Studio 2.3 RC   /   Auto Mix")
         win.configure(bg=BG)
         win.geometry(f"{min(1170,win.winfo_screenwidth()-50)}x{min(800,win.winfo_screenheight()-96)}")
         win.minsize(900,615)
@@ -332,6 +331,9 @@ class Studio:
             tk.Checkbutton(toggles,text=title,variable=v,bg=PANEL,fg=TEXT,activebackground=PANEL,
                     activeforeground=ACCENT,selectcolor=BG).grid(row=i//2,column=i%2,sticky="w",pady=4)
         self.label(details,"Skip models uses a center crop and text\nfrom a matching .srt beside your video.\nUse Frames to protect the speaker.",9,MUTED).pack(anchor="w",padx=16,pady=4)
+        self.proxy=tk.BooleanVar()
+        tk.Checkbutton(details,text="Cache lossless preview source",variable=self.proxy,bg=PANEL,fg=TEXT,
+                       activebackground=PANEL,activeforeground=ACCENT,selectcolor=BG).pack(anchor="w",padx=12,pady=3)
         self.precise=tk.BooleanVar()
         tk.Checkbutton(details,text="Preview at export FPS",variable=self.precise,bg=PANEL,fg=TEXT,
                        activebackground=PANEL,activeforeground=ACCENT,selectcolor=BG).pack(anchor="w",padx=12,pady=3)
@@ -693,7 +695,7 @@ class Studio:
                 self.loading=False
 
     def show(self,path,loaded=False):
-        data=projects.resolve(json.loads(path.read_text(encoding="utf8")),path)
+        data=projects.resolve(json.loads(path.read_text(encoding="utf8")),path,recover=True)
         draft=data.pop("_draft",None)
         projects.identify(data)
         if loaded:
@@ -759,6 +761,13 @@ class Studio:
                 self.rows[row]=item
         for role,choice in data["style"].get("sources",{}).items():
             add(None,role,choice["reference"])
+        if "rhythm_review" in timeline:
+            rhythm=timeline["rhythm_review"]
+            for choice in rhythm["choices"]:
+                if choice.get("same_as"):
+                    add(None,"Pacing",f"{choice['name']} matches {choice['same_as']} for this take")
+                    continue
+                add(None,"Pacing",f"{choice['name']} {'(selected)' if rhythm['selected']==choice['name'] else ''} · {choice['score']} points · {choice['aligned']} accents · {choice['busy']} busy moments")
         if timeline.get("render_rate"):
             add(None,"Design",f"Export {timeline['export_width']} px at {timeline['export_fps']} FPS")
         for note in data.get("graphics_notes",[]):
@@ -770,6 +779,8 @@ class Studio:
             add(None,"Design","Reused verified video frames and rebuilt audio.")
         if checks.get("full_decode"):
             add(None,"Design",f"Decoded all frames · {checks['fps']:.3f} fps · audio duration difference {checks['duration_difference_ms']} ms")
+            if checks.get("source_frames_checked"):
+                add(None,"Design",f"Validated {checks['source_frames_checked']} source positions · "+("Review flagged moments" if checks.get("review_required") else "Review timing before posting"))
             if checks.get("decoded_samples"):
                 add(None,"Design",f"Compared {checks['decoded_samples']} decoded frames against the composite.")
             if checks.get("integrated_lufs") is not None:
@@ -1093,40 +1104,7 @@ class Studio:
         self.draw_timeline()
 
     def prepared(self,settings):
-        changed={k for k in settings if k!="template-mode" and settings[k]!=self.settings[k]}
-        if changed-{"look","speaker","platform","fps","width","interpolate","ramp","font","motion","grade","benchmark-gpu","stabilize"}:
-            raise ValueError("Source or timing settings changed. Restore the original settings or build a new plan.")
-        data=deepcopy(self.data)
-        if changed:
-            if "platform" in changed:
-                data["timeline"]["platform"]=settings["platform"]
-                data["timeline"].pop("caption_anchors",None)
-            data["timeline"].update(interpolate=settings["interpolate"],ramp=settings["ramp"])
-            for key in ("benchmark-gpu","stabilize"):
-                data["timeline"][key]=settings[key]
-            data["timeline"].update(export_fps=settings["fps"],export_width=int(settings["width"]))
-            for k in ("look","speaker"):
-                if k in changed:
-                    art.override(data,k,settings[k])
-            controls=data["recipe"].setdefault("controls",{})
-            for key in ("font","motion","grade"):
-                if key in changed:
-                    controls[key]=settings[key]
-            if "font" in changed or ("look" in changed and settings["font"]!="auto"):
-                base=data["recipe"].get("base_type",{}).get("typeface","Segoe UI Black")
-                data["style"]["typeface"]=base if settings["font"]=="auto" else settings["font"]
-                data["timeline"].pop("caption_anchors",None)
-            if "motion" in changed:
-                data["style"]["caption_motion"]=settings["motion"]
-            if "grade" in changed:
-                data["style"]["grade_name"]=settings["grade"]
-                data["style"].pop("grade_amount",None)
-            data.pop("checks",None)
-            try:
-                art.arrange_graphics(data["timeline"],data["recipe"].get("speaker",""))
-            except SystemExit as e:
-                raise ValueError(str(e)) from e
-        return data
+        return projects.prepare(self.data,self.settings,settings)
 
     def command(self,mode):
         args=[sys.executable,"-u",str(ROOT/"engine.py"),"edit","--name",mode]
@@ -1164,6 +1142,8 @@ class Studio:
             args+=["--plan-only"]
         if mode=="preview":
             args+=["--preview"]
+            if hasattr(self,"proxy") and self.proxy.get():
+                args+=["--proxy"]
             if self.precise.get():
                 args+=["--precise-preview"]
         return args
@@ -1200,10 +1180,22 @@ class Studio:
                         cmd+=["--pace",pace]
                     commands.append(cmd)
             elif mode=="batch":
-                paths=filedialog.askopenfilenames(title="Export saved plans in sequence",initialdir=ROOT/"export",
+                queue_file=ROOT/".studio"/"pending-batch.json"
+                paths=[]
+                if queue_file.exists():
+                    saved=json.loads(queue_file.read_text("utf8"))
+                    if isinstance(saved,list) and saved and all(isinstance(x,str) and x.endswith(".edit.json") for x in saved):
+                        choice=messagebox.askyesnocancel("Batch queue",f"Resume {len(saved)} unfinished plans? Choose No to select a new batch.")
+                        if choice is None:
+                            return
+                        if choice:
+                            paths=saved
+                paths=paths or filedialog.askopenfilenames(title="Export saved plans in sequence",initialdir=ROOT/"export",
                                                  filetypes=[("Edit plans","*.edit.json")])
                 if not paths:
                     return
+                remaining=list(paths)
+                updates.atomic(queue_file,json.dumps(remaining).encode())
                 commands=[[sys.executable,"-u",str(ROOT/"engine.py"),"edit","--name",Path(path).name[:-10]+"-final","--plan",path]
                           for path in paths]
             else:
@@ -1271,6 +1263,12 @@ class Studio:
                         if mode=="variations":
                             key=timeline_tools.edit_signature(json.loads(path.read_text("utf8")))
                             signatures[key]=cmd[cmd.index("--pace")+1]
+                        if mode=="batch":
+                            remaining.remove(cmd[-1])
+                            updates.atomic(queue_file,json.dumps(remaining).encode())
+                            checks=json.loads(path.read_text("utf8")).get("checks",{})
+                            if checks.get("review_required"):
+                                errors.append(f"{path.name} — open the report to review flagged moments.")
                         completed+=1
                 except Exception as e:
                     last=str(e)

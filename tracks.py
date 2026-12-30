@@ -49,6 +49,10 @@ def split(clip,t):
     left=dict(clip,length=t,keys=[k for k in keys if k[0]<t]+[[t,*mid]])
     right=dict(clip,start=clip["start"]+t,length=clip["length"]-t,offset=clip["offset"]+t,
                keys=[[k[0]-t,*k[1:]] for k in keys if k[0]>t],**dict(zip(FIELDS,mid)))
+    if clip.get("fade",0):
+        # Keep the fade envelope on the original clip clock across repeated splits.
+        left["fade_tail"]=clip.get("fade_tail",0)+clip["length"]-t
+        right["fade_head"]=clip.get("fade_head",0)+t
     return left,right
 
 
@@ -110,7 +114,9 @@ def audio(plan,path):
                 if clip.get("fade",0)>0:
                     fade=max(1,round(clip["fade"]*RATE))
                     pos=np.arange(len(data))+i
-                    gain_curve*=np.minimum(1,np.minimum(pos-start,stop-1-pos)/fade)
+                    head=round(clip.get("fade_head",0)*RATE)
+                    tail=round(clip.get("fade_tail",0)*RATE)
+                    gain_curve*=np.minimum(1,np.minimum(pos-start+head,stop-1-pos+tail)/fade)
                 sound[i:i+len(data)]+=data*(gain_curve[:,None]*327.68)
                 i+=len(data)
             if proc.wait() or i==start:

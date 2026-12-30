@@ -12,7 +12,7 @@ import tracks
 PALETTES={"Lagoon":(87,239,203),"Apricot":(255,179,92),"Ice":(132,207,255),"Blush":(255,146,163),
           "Lemon":(250,230,94),"Lilac":(195,167,255),"Cloud":(234,246,255),"Fern":(176,234,125),
           "Clay":(255,152,110),"Orchid":(247,156,253)}
-CARDS=("Rail","Ticket","Outline","Pill","Banner","Notch","Ribbon","Index","Stripe","Glass")
+CARDS=("Rail","Ticket","Outline","Pill","Banner","Notch","Ribbon","Index","Stripe","Glass","Newsroom","Showcase","Chapter","Versus")
 CURVES={"Push":[0,1],"Pull":[1,0],"Breath":[0,1,0],"Beat":[0,1,.45],"Settle":[1,.2,0],
         "Double":[0,1,.35,1,0],"Hold":[0,1,1,0]}
 CATEGORIES={
@@ -136,6 +136,23 @@ def card_image(kind,design,palette,label,width):
             d.ellipse(box(14,60+j*22,26,72+j*22),fill=accent)
     if design=="Glass":
         d.line(box(46,8,748,8),fill=(255,255,255,110),width=round(3*scale))
+    if design=="Newsroom":
+        d.rectangle(box(1,1,792,172),fill=light)
+        d.rectangle(box(1,1,792,12),fill=accent)
+        d.line(box(18,154,776,154),fill=dark,width=max(1,round(3*scale)))
+        ink=dark
+    elif design=="Showcase":
+        for k in range(1,25):
+            d.line(box(794-8*k,0,794,8*k),fill=(*accent,95),width=max(1,round(3*scale)))
+        d.rounded_rectangle(box(9,9,784,164),radius=round(10*scale),outline=accent,width=max(1,round(2*scale)))
+    elif design=="Chapter":
+        for x in (10,767):
+            d.rectangle(box(x,10,x+16,164),fill=accent)
+            for y in range(17,156,20):
+                d.rectangle(box(x+4,y,x+12,y+8),fill=dark)
+    elif design=="Versus":
+        d.polygon([(0,h),(0,0),(round(w*.52),0),(round(w*.46),h)],fill=(38,52,74,255))
+        d.line(box(370,170,416,4),fill=(*accent,150),width=max(2,round(3*scale)))
     if kind=="Statistic":
         label=label.rstrip("%")+"%"
     lines=label.split("|",1)
@@ -173,16 +190,29 @@ def paint(frame,call,t,free):
         bounds=(90,top,884,top+174)
         if not free(bounds):
             continue
-        tile=card_image(kind,call["card"],call["palette"],call["label"],frame.shape[1])
+        label=call["label"]
+        if kind=="Statistic" and call["card"] in ("Chapter","Showcase"):
+            label=str(round(int(label.rstrip("%"))*min(1,age/max(1,min(18,call["end"]-call["frame"]-5)))))
+        tile=card_image(kind,call["card"],call["palette"],label,frame.shape[1])
         h,w=tile.shape[:2]
         x,y=round(frame.shape[1]*90/1080),round(top*frame.shape[1]/1080)
         dest=frame[y:y+h,x:x+w]
         alpha=tile[:,:,3].astype(np.float32)*(u/255)
         cv2.blendLinear(tile[:,:,:3],dest,alpha,1-alpha,dst=dest)
         if kind=="Statistic":
-            fraction=int(call["label"].rstrip("%"))/100*min(1,age/18)
+            fraction=int(call["label"].rstrip("%"))/100*min(1,age/max(1,min(18,call["end"]-call["frame"]-5)))
+            color=tuple(reversed(PALETTES[call["palette"]]))
+            if call["card"]=="Versus":
+                cv2.line(dest,(w//14,int(.83*h)),(w*13//14,int(.83*h)),(95,95,95),max(2,h//24),cv2.LINE_AA)
+            if call["card"]=="Chapter":
+                for j in range(10):
+                    x=round(w*(1/14+j*6/70))
+                    fill=max(0,min(1,10*fraction-j))
+                    if fill:
+                        cv2.rectangle(dest,(x,int(.81*h)),(x+round(w*.078*fill),int(.88*h)),color,-1)
+                return bounds
             if fraction:
-                cv2.line(dest,(w//14,int(.83*h)),(int(w*(1/14+fraction*6/7)),int(.83*h)),(90,92,184),max(2,h//24),cv2.LINE_AA)
+                cv2.line(dest,(w//14,int(.83*h)),(int(w*(1/14+fraction*6/7)),int(.83*h)),color,max(2,h//24),cv2.LINE_AA)
         return bounds
 
 

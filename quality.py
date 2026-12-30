@@ -92,7 +92,13 @@ def checkpoints(plan):
     points=sorted(n for n in points if 0<=n<count)
     if len(points)>192:
         points=[points[round(j*(len(points)-1)/191)] for j in range(192)]
-    return set(points)
+    boundaries=set()
+    offset=0
+    for start,end in plan.get("spans",[])[:-1]:
+        offset+=end-start
+        boundaries.add(presentation_frame(plan,offset))
+    boundaries.update(presentation_frame(plan,a) for a,_ in plan.get("frame_cuts",[]))
+    return set(points)|{j for i in boundaries for j in (i-1,i) if 0<=j<count}
 
 
 def pixel_checks(path,expected):
@@ -128,9 +134,16 @@ def verify(target,plan,preview,expected=None):
     extra=[]
     pixels=target.with_name("decoded.gray")
     if expected:
-        selection="+".join(f"eq(n,{n})" for n in sorted(map(int,expected)))
+        terms=[f"eq(n,{n})" for n in sorted(map(int,expected))]
+        while len(terms)>1:
+            terms=["("+"+".join(terms[i:i+16])+")" for i in range(0,len(terms),16)]
+        selection=terms[0]
         extra=["-map","0:v:0","-vf",f"select='{selection}',scale=90:160:flags=area:out_range=full,format=gray",
                "-fps_mode","passthrough","-threads","1","-f","rawvideo",str(pixels)]
+    if extra and len(extra[3])>12000:
+        script=target.with_name("verify.filter")
+        script.write_text(extra[3],"ascii")
+        extra[2:4]=["-filter_script:v",str(script)]
     test=subprocess.run(["ffmpeg","-nostdin","-progress","pipe:1","-hide_banner","-nostats","-xerror","-threads","3","-i",str(target),
         "-map","0:v:0","-map","0:a:0","-vf","scale=180:320,blackdetect=d=0.10:pix_th=0.075,freezedetect=n=-54dB:d=1.5",
         "-af","ebur128=peak=true:framelog=verbose,volumedetect","-f","null","-",

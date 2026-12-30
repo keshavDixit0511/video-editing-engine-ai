@@ -135,6 +135,8 @@ def dialogue(work,decision,clean):
         return np.zeros((frames*STEP,channels),np.float32)
     hum=hum_frequency(dry) if clean else None
     gain,noise=cleanup(dry,decision) if clean else (None,0)
+    if clean and decision.get("audio_polish"):
+        gain*=room_balance(dry,decision)
     del dry
     filters="highpass=f=70"
     if hum:
@@ -206,7 +208,11 @@ def mix(root,work,decision,music,level,clean,sfx):
         gain=np.zeros(frames,np.float32)
         last=1.
         for i in range(frames):
-            target=.34 if max(energy[i:i+4])>.012 else 1
+            strength=max(energy[i:i+4])
+            if decision.get("audio_polish"):
+                target=float(np.interp(strength,[.003,.012,.08],[1,.44,.26]))
+            else:
+                target=.34 if strength>.012 else 1
             last += (target-last)*(.64 if target<last else .075)
             gain[i]=last*min(1,i/9,(frames-i)/24)
         norm=10**(level/20)/max(.002,float(np.sqrt(np.mean(bed**2))))
@@ -218,6 +224,10 @@ def mix(root,work,decision,music,level,clean,sfx):
     voice=voice[:samples]
     if sfx:
         files=sorted(p for p in (root/"Sound effects").glob("*") if p.is_file() and p.suffix.lower() in AUDIO)
+        names={}
+        if "project_assets" in decision:
+            names={Path(a["path"]):a["name"] for a in decision["project_assets"] if a["kind"]=="sound"}
+            files=list(names)
         library={}
         last=-RATE
         for ev in sorted(decision["events"],key=lambda e:e["frame"]):
@@ -229,7 +239,7 @@ def mix(root,work,decision,music,level,clean,sfx):
                 continue
             last=at
             family="tap" if kind in ("push","punch","shake") else "air" if kind in ("rack","blur","dissolve") else "sweep"
-            custom=next((p for token in (kind,family) for p in files if token in p.stem.casefold()),files[0] if files else None)
+            custom=next((p for token in (kind,family) for p in files if token in names.get(p,p.stem).casefold()),files[0] if files else None)
             key=custom or family
             if key not in library:
                 if custom:
@@ -251,3 +261,67 @@ def mix(root,work,decision,music,level,clean,sfx):
         voice-=dc
     voice *= min(1,.89/max(.01,float(np.max(np.abs(voice)))))
     write(work/"mix.wav",voice)
+
+def room_balance(dry,plan):
+    """Attenuate only the noisier unvoiced room floor on each side of a join."""
+    energies=np.sqrt(frame_power(dry))/32768
+    gain=np.ones(len(dry))
+    joins=np.cumsum([b-a for a,b in plan["spans"]])[:-1]
+    for join in joins:
+        if join<8 or join+8>len(dry):
+            continue
+        if any(c["frame"]<join+8 and c["end"]>join-8 for c in plan["captions"]):
+            continue
+        left,right=energies[join-8:join],energies[join:join+8]
+        a,b=np.median(left),np.median(right)
+        if max(left.max(),right.max())>.012 or min(a,b)<.0001 or min(a,b)*1.5>=max(a,b):
+            continue
+        ramp=np.linspace(1,max(.55,min(a,b)/max(a,b)),8)
+        if a>b:
+            gain[join-8:join]=ramp
+        else:
+            gain[join:join+8]=ramp[::-1]
+    return gain
+
+
+def finish_mix(path,plan,polish):
+    """Measure the actual mix after edits and lanes, keeping sample count unchanged."""
+    with wave.open(str(path),"rb") as f:
+        params=f.getparams()
+        samples=np.frombuffer(f.readframes(f.getnframes()),"<i2").reshape(-1,params.nchannels)
+    if not samples.any():
+        return
+    # A large isolated step with quiet neighbours merits review, never an automatic cut.
+    hits=[]
+    for start in range(0,len(samples),RATE):
+        section=samples[max(0,start-1):start+RATE+1].astype(np.int32)
+        slopes=np.abs(np.diff(section,axis=0)).max(axis=1)
+        if len(slopes)<5:
+            continue
+        ix=np.flatnonzero((slopes[1:-1]>14000)&(slopes[:-2]<1300)&(slopes[2:]<1300))
+        if len(ix):
+            hits.append(round((max(0,start-1)+int(ix[0])+2)/RATE,4))
+    if hits:
+        plan.setdefault("audio_notes",[]).append(f"Check abrupt audio steps near {hits[:5]} seconds.")
+    if not polish or len(samples)<RATE or plan.get("allow_silence"):
+        return
+    log=subprocess.run(["ffmpeg","-nostdin","-hide_banner","-nostats","-i",str(path),
+                        "-af","loudnorm=I=-16:TP=-2:LRA=10:print_format=json","-f","null","-"],
+                       capture_output=True,check=True).stderr.decode(errors="replace")
+    try:
+        probe=json.loads(log[log.rindex("{"):log.rindex("}")+1])
+        level,peak=float(probe["input_i"]),float(probe["input_tp"])
+    except (KeyError,ValueError,TypeError):
+        plan.setdefault("audio_notes",[]).append("Final loudness unavailable.")
+        return
+    if not np.isfinite([level,peak]).all() or level<-48:
+        return
+    change=min(4.,-2-peak,max(-6.,-16-level))
+    if abs(change)<.25:
+        return
+    with wave.open(str(path),"wb") as out:
+        out.setparams(params)
+        for i in range(0,len(samples),RATE):
+            block=samples[i:i+RATE]*10**(change/20)
+            out.writeframesraw(np.clip(np.rint(block),-32768,32767).astype("<i2").tobytes())
+    plan["normalization"]+=f" / final mix {change:+.2f} dB"

@@ -86,7 +86,81 @@ def verify(root):
     print("Review flags",sorted(flags))
 
 
+def check_removed_pixels(root):
+    """Use independent source colors so a wrong edit cannot pass a compositor comparison."""
+    import cv2
+    import numpy as np
+    take=root/"red-cuts.mp4"
+    frames=np.zeros((90,160,90,3),np.uint8)
+    frames[:]=[0,165,0]
+    frames[15:22]=[0,0,240]
+    frames[38:43]=[0,0,240]
+    subprocess.run(["ffmpeg","-nostdin","-v","error","-f","rawvideo","-s","90x160","-pix_fmt","bgr24",
+                    "-r","30","-i","pipe:0","-pix_fmt","yuv420p","-c:v","libx264",str(take)],
+                   input=frames.tobytes(),check=True)
+    for fps in (*RATES,"source"):
+        name=f"cuts-{fps}"
+        args=["engine.py","edit",str(take),"--model-free","--no-grade","--look","clean","--music","off",
+              "--no-archive","--width","720","--fps",str(fps),"--cpu","--name",name,
+              "--remove","0.5-0.7333333333333333","--remove","1.2666666666666666-1.4333333333333333"]
+        if fps!=24:
+            args.extend(["--preview","--precise-preview"])
+        with patch.object(sys,"argv",args),contextlib.redirect_stdout(io.StringIO()):
+            engine.main()
+        cap=cv2.VideoCapture(str(root/"export"/(name+".mp4")))
+        try:
+            count=int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            assert count==round(78*(30 if fps=="source" else fps)/30)
+            for index in range(count):
+                ok,frame=cap.read()
+                assert ok and frame[frame.shape[0]//2,frame.shape[1]//2,2]<140,(name,index)
+        finally:
+            cap.release()
+    print("Deleted-frame check passed for all eight output rates.",flush=True)
+
+
+def check_recovery(root):
+    """Interrupt a real encoder after a closed segment, then compare independent decodes."""
+    source=root/"interrupt.mp4"
+    subprocess.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","testsrc2=s=180x320:r=24:d=12",
+                    "-c:v","libx264",str(source)],check=True)
+    script="""import sys,engine,render_resume
+from pathlib import Path
+engine.ROOT=Path(sys.argv.pop(1))
+if sys.argv.pop(1)=="True":
+    original=render_resume.Segments.checkpoint
+    def stop(self):
+        original(self)
+        raise SystemExit("TEST INTERRUPTION")
+    render_resume.Segments.checkpoint=stop
+engine.main()"""
+    def render(name,interrupt=False):
+        run=subprocess.run([sys.executable,"-c",script,str(root),str(interrupt),"edit",str(source),
+                            "--model-free","--look","clean","--music","off","--no-archive","--cpu",
+                            "--width","720","--name",name,"--fps","24","--remove","4.5-5.2"],
+                           cwd=Path(__file__).resolve().parent,capture_output=True,text=True,timeout=300)
+        if interrupt:
+            assert run.returncode and "TEST INTERRUPTION" in run.stderr,run.stderr[-500:]
+            return
+        assert not run.returncode,run.stderr[-500:]
+        report=json.loads((root/"export"/(name+".edit.json")).read_text("utf8"))
+        return report["checks"]["resumed_frames"]
+    render("break",True)
+    assert render("recovered")>0
+    cache=root/".work"/"last-segments"
+    if cache.exists():
+        cache.rename(root/"retained")
+    assert render("clean")==0
+    def streams(name):
+        return subprocess.check_output(["ffmpeg","-v","error","-i",str(root/"export"/(name+".mp4")),
+                                        "-map","0","-f","streamhash","-"])
+    assert streams("clean")==streams("recovered")
+    print("Interrupted export matched fresh video and audio.",flush=True)
+
+
 if __name__=="__main__":
     with TemporaryDirectory() as tmp, patch.object(engine,"ROOT",Path(tmp)):
         check_caption_pixels(Path(tmp))
+        check_removed_pixels(Path(tmp))
+        check_recovery(Path(tmp))
         verify(Path(tmp))

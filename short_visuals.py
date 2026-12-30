@@ -275,7 +275,10 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
     # Work in presentation order, so variable-rate inputs and held frames keep lip sync.
     first=spans[0][0]
     rate=Fraction(decision["render_rate"])
+    from render_clock import audit_schedule, source_filter
     schedule_rows=list(schedule(decision))
+    audit_schedule(decision,schedule_rows)
+    guard=source_filter(decision)
     # Avoid sending a repeated camera image through the decoder pipe 2-5 times.
     src=decision["source_fps"]
     repeats=int(rate/src) if src>=1 and (rate/src).is_integer() else 1
@@ -292,6 +295,7 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
     if interpolate:
         conversion=(f"scale={w}:{h},setsar=1,tpad=stop_mode=clone:stop_duration=0.5,"
                     f"minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1")
+    conversion=guard+conversion
     decode = ["ffmpeg","-v","error","-nostdin","-threads",str(min(3,threads)),"-ss",str(start+first/FPS),"-i",str(source),
               "-an","-vf",conversion+select,"-fps_mode","passthrough",
               "-frames:v",str(needed),"-f","rawvideo","-pix_fmt","bgr24","pipe:1"]
@@ -301,8 +305,10 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
     if decision["render_size"][0]==720:
         filters.append("scale=720:1280:flags=area")
     filters.append("format=yuv420p")
+    # Independent CPU segments need deterministic lookahead across restarts.
+    encoder_threads=1 if segments else min(4,threads)
     codec=(["-c:v","h264_nvenc","-preset","p4","-rc","vbr","-cq","21","-b:v","0"]
-           if encoder=="nvenc" else ["-c:v","libx264","-crf","18","-preset","veryfast","-threads",str(min(4,threads))])
+           if encoder=="nvenc" else ["-c:v","libx264","-crf","18","-preset","veryfast","-threads",str(encoder_threads)])
     encode = ["ffmpeg","-y","-v","error","-nostdin","-filter_threads",str(min(3,threads)),"-f","rawvideo","-s",size,"-r",str(rate),
               "-pix_fmt","bgr24","-i","pipe:0","-i","mix.wav","-vf",",".join(filters),
               *codec,
@@ -351,6 +357,13 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                 decode[decode.index("-frames:v")+1]=str(indices[-1]+1)
             segments.start(encode[:encode.index("pipe:0")+1]+["-vf",",".join(filters),*codec])
             ctx.callback(segments.close)
+        if len(conversion+select)>12000:
+            script=work/"decode.filter"
+            script.write_text(conversion+select,"ascii")
+            idx=decode.index("-vf")
+            decode[idx:idx+2]=["-filter_script:v",str(script)]
+        elif preview and decision.get("preview_proxy"):
+            decode=render_resume.preview_proxy(work,decode,source,budget)
         dec = ctx.enter_context(subprocess.Popen(decode,stdout=subprocess.PIPE))
         enc = None if segments else ctx.enter_context(subprocess.Popen(encode,stdin=subprocess.PIPE,cwd=work))
         pause=os.environ.get("REELS_PAUSE")
@@ -455,7 +468,7 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
             raise EncodingError("Hardware decoding stopped.")
         if dec.returncode or text.checked!=decision["render_frames"]:
             raise SystemExit("Video assembly failed. No new files exported.")
-    return dict(pixel_samples=text.samples,resources=budget,coverage=text.coverage,gpu_operations=sorted(camera.compute.enabled),gpu_comparison=camera.compute.metrics,
+    return dict(source_frames_checked=len(schedule_rows),pixel_samples=text.samples,resources=budget,coverage=text.coverage,gpu_operations=sorted(camera.compute.enabled),gpu_comparison=camera.compute.metrics,
                 gpu_status=camera.compute.status,
                 decoder="cuda" if "-hwaccel" in decode else "software",hidden_cards=getattr(fx,"hidden_cards",0),
                 resumed_frames=begin,segments=segments,tracking_stops=region.failures,frames=text.checked,unstable_captions=sorted(text.unstable),corrections=text.corrections(),layout_checks=text.checked,caption_positions=text.adjustments,

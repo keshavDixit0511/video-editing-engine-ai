@@ -17,7 +17,7 @@ def edit_signature(data):
     style=data["style"]
     design={k:style[k] for k in ("look","caption_motion","font","typeface","accent","strong_outline","grade_name") if k in style}
     plan=data["timeline"]
-    timeline={k:v for k,v in plan.items() if k not in ("waveform","template_slots","events")}
+    timeline={k:v for k,v in plan.items() if k not in ("waveform","template_slots","events","rhythm_review")}
     timeline["events"]=[{k:v for k,v in e.items() if k!="reason"} for e in plan.get("events",[]) if isinstance(e,dict)]
     if any(e.get("kind")=="push" for e in timeline["events"]):
         design["punch"]=style.get("punch")
@@ -33,6 +33,7 @@ def preview_key(root,data,video,precise):
         import hashlib
         recipe=data["recipe"]
         paths=[Path(video),Path(recipe["take"]),root/"Brand assets"/"logo.png"]
+        paths.extend(Path(a["path"]) for a in recipe.get("assets",[]))
         if recipe.get("music"):
             paths.append(Path(recipe["music"]))
         for shot in data["timeline"]["cutaways"]:
@@ -45,7 +46,7 @@ def preview_key(root,data,video,precise):
             info=path.stat()
             return str(path),info.st_size,info.st_mtime_ns
         paths.extend(sorted(root.glob("*.py")))
-        clean={k:v for k,v in data.items() if k not in ("project_id","checks","performance")}
+        clean={k:v for k,v in data.items() if k not in ("checks","performance")}
         raw=json.dumps([precise,clean,[stamp(p) for p in paths if p.is_file()]],sort_keys=True).encode()
         return hashlib.sha256(raw).hexdigest()
     except (OSError,KeyError,TypeError):

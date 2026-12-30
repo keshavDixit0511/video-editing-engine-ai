@@ -32,6 +32,7 @@ def arguments(commands):
     p.add_argument("--plan-only",action="store_true",help="export decisions without rendering")
     p.add_argument("--plan",type=Path,help="render from a saved plan with editable cues")
     p.add_argument("--interpolate",action="store_true",help="use local motion estimation when increasing FPS")
+    p.add_argument("--proxy",action="store_true",help="cache a lossless preview source for repeated edits")
     p.add_argument("--ramp",action="store_true",help="ease into and out of moving cutaways")
     p.add_argument("--precise-preview",action="store_true",help="preview at the selected FPS for frame cuts")
     p.add_argument("--preview",action="store_true",help="540p preview with contact sheet")
@@ -62,9 +63,13 @@ def videos(folder):
 
 
 def edit(args, work):
-    from projects import resolve
+    from projects import resolve,materialize
     report = resolve(json.loads(args.plan.read_text(encoding="utf8")),args.plan) if args.plan else None
     if report is not None:
+        try:
+            report=materialize(report)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
         recipe = report["recipe"]
         args.take=Path(recipe["take"])
         args.start=recipe["start"]

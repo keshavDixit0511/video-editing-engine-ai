@@ -236,7 +236,10 @@ def process(args,work,report,refs,cuts,fixes,meter):
         offset,beats=short_sound.align(beats,spans)
         if refs:
             style["sections"]=reference_library.sections(style,words,seconds)
-        plan=decisions.arrange(words,spans,style,observations,beats,not args.no_titles)
+        if args.polish:
+            plan=decisions.choose_rhythm(words,spans,style,observations,beats,not args.no_titles,audio)
+        else:
+            plan=decisions.arrange(words,spans,style,observations,beats,not args.no_titles)
         plan["frame_cuts"]=render_clock.manual_edges(spans,cuts)
         plan["model_free"]=model_free
         import numpy as np
@@ -275,6 +278,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
             removed_source_seconds=[[round(x+args.start,3),round(y+args.start,3),why] for x,y,why in changes],
             review_source_seconds=[[round(x+args.start,2),why] for x,why in review],
             caption_fixes=fixes,original_transcript=transcript["text"])
+    import projects
+    projects.identify(report)
     if model_free:
         plan["model_free"]=True
         plan["titles"]=[]
@@ -325,13 +330,25 @@ def process(args,work,report,refs,cuts,fixes,meter):
     outputs={}
     if not args.plan_only:
         plan=render_view(plan,report["graphics_notes"])
+        assets=report["recipe"].get("assets")
+        if assets is not None:
+            if any(not Path(a["path"]).is_file() for a in assets if a["kind"]!="reference"):
+                raise SystemExit("Relink missing branding or sound assets in Projects and revisions.")
+            plan["project_assets"]=assets
         art.arrange_graphics(plan,speaker)
         duration=plan["frames"]
         groups=[c["words"] for c in plan["captions"]]
         tl.audio_edit(work/"edit.wav",audio,plan["spans"])
+        polish=bool(report["recipe"].get("controls",{}).get("polish")) and not args.no_clean
+        if args.preview and getattr(args,"proxy",False):
+            plan["preview_proxy"]=True
+        else:
+            plan.pop("preview_proxy",None)
+        plan["audio_polish"]=polish
         short_sound.mix(ROOT,work,plan,music,args.music_db,not args.no_clean,args.sfx)
         plan.pop("track_notes",None)
         tracks.audio(plan,work/"mix.wav")
+        short_sound.finish_mix(work/"mix.wav",plan,polish)
         tiles=short_type.captions(work,groups,style,duration,plan["captions"],plan.get("lower_third"),plan)
         import render_resume
         attempt=quality.encoder(args.cpu)
@@ -407,6 +424,7 @@ def process(args,work,report,refs,cuts,fixes,meter):
         stats["hum_hz"]=plan.get("hum_hz")
         stats["cleanup_frames"]=plan.get("cleanup_frames",0)
         stats["issues"]=list(dict.fromkeys(stats["issues"]))
+        stats["review_required"]=bool(stats["issues"] or report["review_source_seconds"])
         report["checks"]=stats
         sheet=work/"review.jpg"
         outputs.update({".mp4":target,".review.jpg":sheet})

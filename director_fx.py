@@ -181,7 +181,9 @@ class Effects:
                 protected=cv2.addWeighted(ramp,.60,table,.40,0)
                 self.grade_modes[delta]=(shift if uniform else None,np.array_equal(protected,table))
         logo=ROOT/"Brand assets"/"logo.png"
-        self.logo=cv2.imread(str(logo),cv2.IMREAD_UNCHANGED) if logo.exists() else None
+        if "project_assets" in decision:
+            logo=next((Path(a["path"]) for a in decision["project_assets"] if a["kind"]=="logo"),None)
+        self.logo=cv2.imread(str(logo),cv2.IMREAD_UNCHANGED) if logo and logo.is_file() else None
         if self.logo is not None and self.logo.ndim==3:
             scale=min(148/self.logo.shape[1],92/self.logo.shape[0])*max(1,decision.get('render_size',[1080])[0]/1080)
             self.logo=cv2.resize(self.logo,None,fx=scale,fy=scale)

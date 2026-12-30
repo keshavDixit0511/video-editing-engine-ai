@@ -130,7 +130,7 @@ def candidates(paths,take,cache=None):
             if original:
                 profile=original["measurements"][0]
             else:
-                saved=cache/(identity+".v3.json")
+                saved=cache/(identity+".v4.json")
                 if saved.exists():
                     profile=json.loads(saved.read_text(encoding="utf8"))
                 else:
@@ -195,7 +195,15 @@ def select(items,words,seconds,observations):
         if len(originals)>=2 and any(items[i][2] for i in selected):
             pool=[i for i in pool if not items[i][2] or i in selected]
         def score(i,role=role):
-            return scores[i][role]+(.075 if i in selected else 0)
+            p=items[i][0]
+            cost=0
+            if role=="Motion":
+                cost=min(.24,p.get("acceleration",0)*.7+abs(p["shot"]-result["shot"])*.035)
+            elif role=="Captions":
+                cost=max(0,p.get("text_occupancy",0)-.8)*.4
+            elif role=="Color":
+                cost=max(0,p.get("brightness_range",0)-85)/600
+            return scores[i][role]+(.075 if i in selected else 0)-cost
         i=max(pool,key=score)
         reused=i in selected
         selected.add(i)
@@ -228,7 +236,13 @@ def select(items,words,seconds,observations):
                  "This guides automatic music selection. Reference audio is never copied.")
         if reused and rank>1:
             why+=" A source already in the mix received a consistency bonus."
-        assignments[role]=dict(reference=p["reference"],fit=round(scores[i][role],3),
+        penalty=scores[i][role]+.075-score(i)
+        if role=="Motion":
+            result["transition_frames"]=round(max(3,min(14,30*p.get("transition_window",.27))))
+            why+=f" Estimated transition window {result['transition_frames']} timeline ticks."
+        if role=="Captions" and "text_occupancy" in p:
+            why+=f" Text visible in {p['text_occupancy']:.0%} of samples. Size ratio {p['text_hierarchy']:.1f}."
+        assignments[role]=dict(compatibility_penalty=round(max(0,penalty),3),reference=p["reference"],fit=round(scores[i][role],3),
                                rank=rank,reused=reused,why=why)
         result.update({k:s[k] for k in fields})
         if role=="Captions":

@@ -67,6 +67,7 @@ def sample(path):
            "-f","null","-"]
     cuts, motion, bands, colors, text_colors = [], [], [], [], []
     path_motion=[]
+    text_times=[]
     last = None
     luminance, contrast, tint, zooms, shifts, widths = [],[],[],[],[],[]
     # showinfo can exceed a Windows pipe buffer before the next video frame.
@@ -105,6 +106,7 @@ def sample(path):
                 band = text_band(frame, gray)
                 if band:
                     bands.append(band[:2])
+                    text_times.append(i/5)
                     text_colors.append(band[2])
                     widths.append(len(band[2])/max(1,(band[1]*480)**2))
                 colors.append(frame[::7,::7].reshape(-1,3))
@@ -138,7 +140,15 @@ def sample(path):
         break
     # Measure vertical travel of the detected text band between samples.
     drift=float(np.median(np.abs(np.diff([float(t[0]) for t in bands])))) if len(bands)>=4 else 0
-    return dict(motion_samples=path_motion,caption_travel=round(drift,4),reference=path.name, seconds=i/5, cuts=cuts, shot=round(pace,2),
+    heights=[float(b[1]) for b in bands]
+    travel=[abs(row[1])+abs(row[2])+abs(row[3]) for row in path_motion]
+    bursts=[sum(1 for j,m in enumerate(motion) if abs((j+1)/5-t)<=.21 and m>15) for t in cuts]
+    return dict(text_occupancy=round(len(text_times)/max(1,(i+1)//2),3),
+                text_hierarchy=round(float(np.percentile(heights,90)/max(.001,size)),2) if heights else 1,
+                transition_window=round(float(np.median(bursts or [1]))*.2,2),
+                acceleration=round(float(np.median(np.abs(np.diff(travel)))),4) if len(travel)>1 else 0,
+                brightness_range=round(float(np.ptp(np.percentile(luminance or [120],[10,90]))),1),
+                motion_samples=path_motion,caption_travel=round(drift,4),reference=path.name, seconds=i/5, cuts=cuts, shot=round(pace,2),
                 onset_rate=round(len(accents)/(i/5),3),
                 cut_on_sound=round(sum(any(abs(t*30-b)<=3 for b in accents) for t in cuts)/max(1,len(cuts)),3),
                 light=round(float(np.median(luminance or [120])),1),

@@ -6,18 +6,28 @@ Turn a talking-head recording into a vertical short with your own voice, timed c
 
 [One-click setup](#install-on-windows) · [Automatic updates](#automatic-updates) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Manual install](#manual-install) · [Command line](#other-engine-commands)
 
-## Reels Studio 2.2 RC2
+## Reels Studio 2.3 RC
 
-RC2 optimizes color grading, foreground masks, camera cropping and caption rendering. **Test GPU** compares CPU and GPU results including transfer time. Open the exported edit report to see `checks.gpu_status` and `checks.gpu_comparison`. [See the laptop benchmarks](ENGINE_REVIEW.md#laptop-performance-checks).
+The Windows installer and automatic update channel deliver **Reels Studio 2.3 RC**. If you already have an **Updates** button, save your project and choose **Updates → Check now**. When the update is ready, restart Studio and check for **2.3 RC** in the window title. Your existing tools and models are reused.
 
-The Windows installer and automatic update channel deliver **Reels Studio 2.2 RC2**. If you already have an **Updates** button, save your project and choose **Updates → Check now**. When the update is ready, restart Studio and check for **2.2 RC2** in the window title. Your existing tools and models are reused.
+1. Select your recording and at least two distinct reference videos. Turn on **Auto polish** and build the plan. Review the **Pacing** rows to compare Reference, Spacious and Brisk. Their scores weigh beats, pauses, speech energy, gesture activity and motion density. These choices preserve the same dialogue. Scores describe the initial plan before manual or template edits.
+2. Open **Why these references?** for source choices. Studio samples caption size, occupancy, movement and lighting to estimate compatibility. These measurements are approximate. Open **Library** for Newsroom, Showcase, Chapter and Versus cards. Use Chapter or Showcase under **Statistic** for an animated percentage.
+3. If you will preview several edits of the same footage, try **Cache lossless preview source**. The first pass creates a local FFV1 file and can take longer. Subsequent previews can reuse decoded footage. The cache targets 512 MiB under `.work/proxies`. Low disk space or oversized entries cause a fallback. Final rendering always reads the original source.
+4. **Projects and revisions** includes version comparison, storage and recent exports. A portable copy can include the logo, sound library and explicitly selected reference clips. Review all files and project metadata before sharing. Windows fonts must be available on the destination PC. Open a project with missing media and choose **Relink files**. If an existing file fails integrity checks, restore the original copy.
+5. **Batch** can resume unfinished plans after a restart. Successful exports may still have editorial flags. Check the report and listen to speech before posting. Auto polish measures the combined soundtrack after mixing, limits loudness corrections and flags possible clicks. **Skip models** remains available with manual SRT captions.
+
+The update uses existing local tools. No new models, subscriptions or API keys are needed.
+
+### Rendering and project controls
+
+Studio optimizes color grading, foreground masks, camera cropping and caption rendering. **Test GPU** compares CPU and GPU results including transfer time. Open the exported edit report to see `checks.gpu_status` and `checks.gpu_comparison`. [See the laptop benchmarks](ENGINE_REVIEW.md#laptop-performance-checks).
 
 - Use **Compare 3 paces** to generate alternatives. Equivalent edits can produce fewer than three choices.
 - Use **Template mode** before applying a saved layout. **Preserve** keeps manual transitions and zoom curves. **Merge** combines motion with existing keys and keeps caption positions. **Replace** resets transitions and zoom before applying the layout. Review the result before saving.
 - Open **Projects and revisions** to save a version, reopen a draft, relink media or copy a portable project. Each project retains its latest draft and up to 12 earlier autosaves. Settings changes count as edits.
-- Choose a new folder for **Copy portable project**. Move the whole folder and open `project.edit.json`. The copy contains the original take, selected music, timeline clips and used B-roll. Media hashes are checked on open. Keep separate copies of references, custom fonts, sound effects and branding. Check private footage and paths before sharing.
+- Choose a new folder for **Copy portable project**. Move the whole folder and open `project.edit.json`. The copy contains the original take, selected music, timeline clips and used B-roll. Media hashes are checked on open. Keep separate copies of custom fonts and references you did not bundle. Check private footage and paths before sharing.
 - For full exports of at least nine seconds with recovery enabled, a late caption or callout edit can reuse earlier completed segments. The cache in `.work/last-segments` targets 256 MiB. Timing changes and edits close to segment boundaries can force a fresh render.
-- Review the exported MP4 and the edit report. Studio checks up to 192 decoded frames against compositor samples. Sampling can miss errors between checks. Review speech flags by listening to the original take.
+- Review the exported MP4 and the edit report. Studio checks up to 192 general samples plus frames around every planned cut. Sampling can miss errors between checks. Review speech flags by listening to the original take.
 
 ### More editing controls
 
@@ -59,7 +69,7 @@ Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste 
 
 ## Automatic updates
 
-**Studio 2.2 RC2** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
+**Studio 2.3 RC** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
 
 **Already using the first Windows installer?** If there is no **Updates** button next to Reels Studio, finish your export, close Studio and run the [new Windows setup](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe) **once**. It adds the updater to your existing installation and reuses its tools, models and projects. Keep using the same desktop shortcut. New installations include the updater.
 
@@ -181,7 +191,7 @@ Frame removals update the subtitle file and burned-in text while the original wo
 3. Drag a clip horizontally or double-click to edit its source offset, start, duration, opacity or volume. To split, click inside the clip and select **Split clip**. Use separate lanes for overlapping clips. Later video lanes draw over earlier ones. **Hide / mute** switches a lane off. **Lock** protects its clips from editing. **Main mix %** controls the original edited soundtrack including any automatic bed and effects.
 4. Enter optional keyframes as comma-separated numbers, one line per key. Times are seconds from the start of the clip. For a video starting at left 5%, top 10%, width 40%, height 35%, enter `2, 55, 10, 40, 35, 80` to move it across the screen and reach 80% opacity at two seconds. For an audio fade-out enter `2, 0`. Levels interpolate linearly. Use **Keep captions away** to keep captions away from the overlay.
 5. Select **Save tracks** to return. **Undo** reverts the whole track editing session. Use **Save plan** for a permanent project copy. Keep all linked source files at their original paths.
-6. Open **Library** for 730 procedural combinations across ten categories. Select a template, enter your own text or a percentage where applicable, then apply. Hooks start at the opening and end cards use the final two seconds. Split screens create two editable video lanes. Caption and color choices apply throughout. Camera moves and transitions start at the playhead. Cards can hide behind B-roll or when there is no safe placement.
+6. Open **Library** for 790 procedural combinations across ten categories. Select a template, enter your own text or a percentage where applicable, then apply. Hooks start at the opening and end cards use the final two seconds. Split screens create two editable video lanes. Caption and color choices apply throughout. Camera moves and transitions start at the playhead. Cards can hide behind B-roll or when there is no safe placement.
 7. Preview and review check rows before a full export. Studio can reuse up to eight matching previews within a session. For a long export interrupted during rendering, reopen **Resume export** under recent edits and click **Export video** again. For batch or command-line use, run the same saved plan again. Keep the source media and render settings unchanged.
 
 Final renders lasting at least nine seconds checkpoint video roughly every eight seconds away from transitions. The next matching export verifies each completed segment and its layout state, then resumes from the last valid continuous segment. Audio is remixed once across the edited timeline. Final assembly copies the encoded video without a second lossy encode. A layout correction pass may require another render. Successful verified exports clear their checkpoint files. Abandoned exports can leave files under `.work/checkpoints`. Previews and short renders start from the beginning.

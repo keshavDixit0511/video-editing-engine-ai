@@ -252,5 +252,67 @@ def arrange(words,spans,style,observations,music_beats,graphics=True):
     for j in joins:
         if 8<j<total-8 and all(abs(e["frame"]-j)>max(16,.65*interval) for e in events):
             events.append(dict(frame=j,kind="match",reason="preserve natural jump"))
+    if "transition_frames" in style:
+        for event in events:
+            if event["kind"] not in ("match","push","none"):
+                event["duration"]=style["transition_frames"]
     return dict(frames=total,spans=spans,events=sorted(events,key=lambda e:e["frame"]),
                 captions=lines,titles=headings,callouts=callouts,cutaways=[],music_beats=music_beats)
+
+def choose_rhythm(words,spans,style,observations,beats,graphics,audio):
+    """Compare presentation plans without changing retained speech or manual cuts."""
+    from short_timeline import frame_power
+    power=np.sqrt(frame_power(audio))
+    energy=np.concatenate([power[a:b] for a,b in spans])
+    high=max(1,float(np.percentile(energy,78)))
+    source=np.concatenate([np.arange(a,b) for a,b in spans])
+    target=max(18,round(FPS*style["shot"]))
+    pauses=[b["start"] for a,b in zip(words,words[1:])
+            if b["start"]-a["end"]>=5 or a["word"].rstrip().endswith((".","!","?","।"))]
+    def crowded(t):
+        sample=min(observations,key=lambda s:abs(s["t"]*FPS-source[t]),default={})
+        return bool(sample.get("turn") or len(sample.get("hands",[]))>=2)
+
+    variants={}
+    candidates=[]
+    for name,factor in (("Reference",1.),("Spacious",1.32),("Brisk",.77)):
+        profile=dict(style,shot=style["shot"]*factor)
+        profile["sections"]=[dict(s,shot=s["shot"]*factor) for s in style.get("sections",[])]
+        plan=arrange(words,spans,profile,observations,beats,graphics)
+        if name=="Spacious":
+            last=-2*target
+            for event in plan["events"]:
+                t=event["frame"]
+                if event["kind"] in ("match","none"):
+                    continue
+                if t-last<target or crowded(t):
+                    event.update(kind="match",reason="leave space for speech or gesture")
+                else:
+                    last=t
+        elif name=="Brisk":
+            # Only accent real boundaries, leaving breathing room at both ends.
+            for t in pauses:
+                if t<18 or t>=len(energy)-20 or crowded(t):
+                    continue
+                if any(abs(e["frame"]-t)<max(24,target*.7) for e in plan["events"]):
+                    continue
+                if any(abs(t-b)<4 for b in beats) or energy[t]>=high:
+                    plan["events"].append(dict(frame=t,kind="push",reason="accent after pause"))
+            plan["events"].sort(key=lambda e:e["frame"])
+        events=[e for e in plan["events"] if e["kind"] not in ("match","none")]
+        identity=tuple((e["frame"],e["kind"]) for e in events)
+        equivalent=variants.setdefault(identity,name)
+        accents=busy=0
+        last=-target
+        for e in events:
+            t=e["frame"]
+            aligned=any(abs(t-b)<=3 for b in beats) or any(abs(t-p)<=4 for p in pauses)
+            accents+=int(aligned or max(energy[max(0,t-2):t+3],default=0)>high)
+            busy+=int(t-last<max(16,target*.52) or crowded(t))
+            last=t
+        goal=max(0,round(len(energy)/target)-1)
+        score=round(1.2*accents-2.5*busy-.85*abs(len(events)-goal)-.4*(equivalent!="Reference"),3)
+        candidates.append((dict(name=name,same_as=equivalent if equivalent!=name else None,score=score,transitions=len(events),aligned=accents,busy=busy),plan))
+    best,plan=max(candidates,key=lambda pair:pair[0]["score"])
+    plan["rhythm_review"]=dict(selected=best["name"],choices=[row for row,_ in candidates])
+    return plan
