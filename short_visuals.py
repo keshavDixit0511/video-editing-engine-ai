@@ -14,7 +14,7 @@ import numpy as np
 
 from short_timeline import FPS
 from fractions import Fraction
-from render_clock import schedule
+from render_clock import schedule, shifted
 from safe_type import Captions, FaceTrack, RegionTracker
 from vision_setup import CACHE, check
 
@@ -75,7 +75,11 @@ class Camera:
         subject = max(faces,key=lambda f:f.bounding_box.width)
         b=subject.bounding_box
         if getattr(self,"floral",None):
-            self.eye_points=np.float32([[p.x*self.w,p.y*self.h] for p in subject.keypoints[:2]])
+            points=np.float32([[p.x*self.w,p.y*self.h] for p in subject.keypoints[:2]])
+            if (not jump and getattr(self,"eye_points",None) is not None and self.previous-self.eye_time<4
+                and np.linalg.norm(points-self.eye_points)<.08*max(self.w,self.h)):
+                points=.65*points+.35*self.eye_points
+            self.eye_points=points
             self.eye_time=self.previous
         h,w = thumb.shape[:2]
         self.focus = np.array([(b.origin_x+b.width*.5)/w,(b.origin_y+b.height*.5)/h,b.height/h])
@@ -452,7 +456,11 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                         small=cv2.resize(frame,(288,512),interpolation=cv2.INTER_AREA)
                         result=person.segment(picture(mp,small))
                         matte=result.confidence_masks[0].numpy_view().reshape(512,288)
-                    frame=camera.floral.paint(frame,t,camera.eyes,matte)
+                    camera.floral.probe=i in checkpoints
+                    phase=shifted(decision,t) if decision["flowers"].get("continuous") else t
+                    frame=camera.floral.paint(frame,phase,camera.eyes,matte)
+                    if i in checkpoints:
+                        bloom=cv2.resize(frame,(90,160),interpolation=cv2.INTER_AREA)
                     text.mark("Flowers",i)
                 camera.title_box=None
                 for at,mask,end in titles:
@@ -501,6 +509,12 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                     frame=cv2.resize(frame,(540,960),interpolation=cv2.INTER_AREA)
                 if i in checkpoints:
                     thumb=cv2.resize(frame,(90,160),interpolation=cv2.INTER_AREA)
+                    if camera.floral:
+                        text.mark("Bloom samples",i)
+                        delta=cv2.subtract(bloom,camera.floral.base_sample).max(axis=2)
+                        survived=cv2.absdiff(bloom,thumb).max(axis=2)<12
+                        if np.mean((delta>18)&survived)>.012:
+                            text.mark("Visible blooms",i)
                     text.samples[str(i)]=cv2.cvtColor(thumb,cv2.COLOR_BGR2GRAY).tobytes().hex()
                 if writing is not None:
                     writing.result()

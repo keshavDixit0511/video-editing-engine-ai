@@ -164,7 +164,7 @@ class Studio:
         self.win=win
         for folder in ("raw videos","style reference","export","B-roll","Music","Sound effects","Brand assets"):
             (ROOT/folder).mkdir(exist_ok=True)
-        win.title("Reels Studio 3.0 Preview   /   Auto Mix")
+        win.title("Reels Studio 3.1 Preview   /   Auto Mix")
         win.configure(bg=BG)
         win.geometry(f"{min(1170,win.winfo_screenwidth()-50)}x{min(800,win.winfo_screenheight()-96)}")
         win.minsize(900,615)
@@ -275,7 +275,7 @@ class Studio:
             self.label(parent,title,12,TEXT,True).pack(anchor="w",padx=16,pady=(16,6))
         section(setup,"Source files")
         self.sources={}
-        for key,folder,title in [("take","raw videos","Take"),("ref","style reference","Styles"),("music","Music","Music")]:
+        for key,folder,title in [("take","raw videos","Take"),("ref","style reference","Refs"),("music","Music","Music")]:
             row=panel(setup,FIELD)
             row.pack(fill="x",padx=16,pady=4)
             self.inputs[key]=tk.StringVar()
@@ -290,13 +290,13 @@ class Studio:
             name.pack(side="left",fill="x",expand=True)
             self.sources[key]=(name,clear)
             self.inputs[key].trace_add("write",self.source_changed)
-        hint=self.label(setup,"Auto Mix picks references from your library. Choose Styles to narrow the selection.",9,MUTED)
+        hint=self.mode_hint=self.label(setup,"",9,MUTED)
         hint.configure(wraplength=278,justify="left")
         hint.pack(anchor="w",padx=16,pady=(5,2))
         section(setup,"Editing style")
         section(details,"Timing & text")
         for title,key,value,choices in [
-            ("Look","look","auto",art.LOOKS),
+            ("Style","look","auto",art.LOOKS),
             ("Pace","pace","balanced",["balanced","energetic","quiet","learned"]),
             ("Language","language","auto",["auto","en","hi"]),
             ("Content","preset","auto",["auto",*creative.PROFILES]),
@@ -327,11 +327,14 @@ class Studio:
         for i,(k,title) in enumerate([("best","Find opening"),("tight","Trim fillers"),("sfx","Sound effects"),
                             ("no-broll","Skip B-roll"),("no-titles","Hide titles"),("mute","No music"),
                             ("interpolate","Smooth FPS"),("ramp","B-roll ramp"),("model-free","Skip models"),
-                            ("benchmark-gpu","Test GPU"),("stabilize","Stabilize"),("polish","Auto polish"),("blueprint","Frame Blueprint")]):
+                            ("benchmark-gpu","Test GPU"),("stabilize","Stabilize"),("polish","Auto polish"),("preserve-speech","Flower speech")]):
             v=self.inputs[k]=tk.BooleanVar()
             tk.Checkbutton(toggles,text=title,variable=v,bg=PANEL,fg=TEXT,activebackground=PANEL,
                     activeforeground=ACCENT,selectcolor=BG).grid(row=i//2,column=i%2,sticky="w",pady=4)
         self.label(details,"Skip models uses a center crop and text\nfrom a matching .srt beside your video.\nUse Frames to protect the speaker.",9,MUTED).pack(anchor="w",padx=16,pady=4)
+        self.inputs["blueprint"]=tk.BooleanVar()
+        for key in ("look","flowers","preset"):
+            self.inputs[key].trace_add("write",self.source_changed)
         self.proxy=tk.BooleanVar()
         tk.Checkbutton(details,text="Cache lossless preview source",variable=self.proxy,bg=PANEL,fg=TEXT,
                        activebackground=PANEL,activeforeground=ACCENT,selectcolor=BG).pack(anchor="w",padx=12,pady=3)
@@ -529,6 +532,11 @@ class Studio:
             self.pick("take","raw videos")
 
     def source_changed(self,*args):
+        refs=self.inputs["ref"].get()
+        selected=self.inputs["look"].get()!="auto" or self.inputs["preset"].get()!="auto" or self.inputs["flowers"].get()=="on"
+        self.mode_hint.configure(text="Style only. References are inactive." if selected else
+            "Auto Mix uses only the selected references." if "|" in refs else
+            "Single reference. Only this clip guides the edit." if refs else "Auto Mix searches your reference library.")
         for k,default in [("take","Newest recording"),("ref","Auto Mix"),("music","Automatic")]:
             value=self.inputs[k].get()
             name,clear=self.sources[k]
@@ -654,14 +662,13 @@ class Studio:
                                              filetypes=[("Videos","*.mp4 *.mov *.webm *.mkv *.avi *.m4v *.mts")])
             if paths:
                 self.inputs[key].set("|".join(paths))
-                self.status.configure(text=f"{len(paths)} candidates selected. Clear Styles to use the full library." if len(paths)>1
-                                      else "Enable Frame Blueprint to use only this clip. Otherwise Studio adds library references.")
+                self.status.configure(text=self.mode_hint.cget("text"))
             return
         name=filedialog.askopenfilename(initialdir=ROOT/folder)
         if name:
             self.inputs[key].set(name)
             if key=="take":
-                self.status.configure(text="Choose Styles for specific references, or leave Auto Mix on and build your plan.")
+                self.status.configure(text="Choose Refs for specific references, or leave Auto Mix on and build your plan.")
 
     def settings_changed(self,*args):
         if not self.data or getattr(self,"loading",False) or not hasattr(self,"settings"):
@@ -708,14 +715,14 @@ class Studio:
             self.inputs["width"].set(data["timeline"].get("export_width",1080))
             for k in ("take","start","seconds","speaker"):
                 self.inputs[k].set(recipe.get(k,""))
-            self.inputs["look"].set(data["style"].get("look","auto"))
+            self.inputs["look"].set(recipe.get("controls",{}).get("look","auto"))
             self.inputs["music"].set(recipe.get("music") or "")
             self.inputs["mute"].set(not recipe.get("music"))
             self.inputs["sfx"].set(recipe.get("sfx",False))
             self.inputs["ref"].set("|".join(recipe.get("refs",[])))
             for k,default in (("flowers","auto"),("preset","auto"),("font","auto"),("motion","auto"),("grade","auto"),
                               ("language","auto"),("pace","balanced"),("remove",""),("fix",""),
-                              ("model-free",False),("polish",False),("blueprint",False),("no-broll",False),("no-titles",False),("tight",False),("best",False)):
+                              ("model-free",False),("preserve-speech",False),("polish",False),("blueprint",False),("no-broll",False),("no-titles",False),("tight",False),("best",False)):
                 self.inputs[k].set(recipe.get("controls",{}).get(k,default))
             self.status.configure(text="Loaded "+path.name+"   /   Select a caption or double-click a row to edit.")
         self.home.pack_forget()
@@ -808,8 +815,8 @@ class Studio:
             add(stamp(item),"Speaker",item["name"]+"   "+item["role"])
         for tick,amount in timeline.get("zoom_keys",[]):
             add(render_clock.shifted(timeline,tick)/30,"Zoom",f"{amount*100:.0f}% extra zoom")
-        for ev in timeline["events"]:
-            add(stamp(ev),"Transition",ev["kind"]+("  ·  covered" if ev.get("covered") else ""),ev)
+        for displayed,ev in render_clock.visible_events(timeline,with_source=True):
+            add(stamp(displayed),"Transition",ev["kind"]+("  ·  covered" if ev.get("covered") else ""),ev)
         for s in timeline["cutaways"]:
             info=f"{s['asset']}  ·  {(s['end']-s['frame'])/30:.1f}s  ·  {s.get('placement','auto')}  ·  {s.get('reason','')}"
             add(stamp(s),"B-roll",info,s)
@@ -975,7 +982,7 @@ class Studio:
             self.status.configure(text=style.get("flower_reason") or style.get("look_reason","Build a new Auto Mix plan to see the reference choices."))
             return
         pop=tk.Toplevel(self.win)
-        pop.title("Auto Mix   /   Why these references?")
+        pop.title(style.get("mode","Auto Mix")+"   /   Why these references?")
         pop.configure(bg=BG)
         pop.transient(self.win)
         pop.geometry(f"800x{min(695,self.win.winfo_screenheight()-85)}")
@@ -986,7 +993,7 @@ class Studio:
         self.label(head,"Why these references?",16,TEXT,True).pack(side="left")
         tk.Button(head,text="Close",command=pop.destroy,bg=ACCENT,fg=BG,relief="flat",
                   padx=16,pady=4,cursor="hand2").pack(side="right")
-        count=len(set(c["reference"] for c in choices.values()))
+        count=len(style.get("measurements",[])) or len(set(c["reference"] for c in choices.values()))
         self.label(pop,f"{count} of {style.get('reference_count',count)} clips selected   /   Fit measures the match for each role, not video quality.",10,MUTED).pack(anchor="w",padx=22)
         holder=self.panel(pop,PANEL)
         holder.pack(fill="both",expand=True,padx=22,pady=(12,16))
@@ -999,6 +1006,7 @@ class Studio:
         box.tag_configure("role",foreground=ACCENT,font=("Segoe UI",11,"bold"),spacing1=9,spacing3=3)
         box.tag_configure("reason",foreground=TEXT,spacing3=4)
         box.tag_configure("note",foreground=MUTED,spacing1=9)
+        box.insert("end",style.get("mode","Auto Mix")+"\n","role")
         if style.get("look_reason"):
             box.insert("end",style["look"].title()+"   /   "+style["look_reason"]+"\n","note")
         if self.data["timeline"].get("flowers"):
@@ -1008,9 +1016,9 @@ class Studio:
         if style.get("blueprint"):
             bp=style["blueprint"]
             box.insert("end",f"Frame Blueprint   /   {bp['frames']} frames, {bp['active']:.2f}s active, {len(bp['cues'])} changes\n","role")
-            for e in self.data["timeline"]["events"]:
+            for e in render_clock.visible_events(self.data["timeline"]):
                 if "reference_time" in e:
-                    box.insert("end",f"{e['reference_time']:.2f}s to {e['frame']/30:.2f}s   {e['kind']}   /   {e['reason']}\n","reason")
+                    box.insert("end",f"{e['reference_time']:.2f}s to {render_clock.shifted(self.data['timeline'],e['frame'])/30:.2f}s   {e['kind']}   /   {e['reason']}\n","reason")
         for role,c in choices.items():
             fit=f"{c['fit']:.2f}" if "fit" in c else "unavailable"
             box.insert("end",f"{role}    /    {c['reference']}    ·    Fit {fit}\n","role")
@@ -1090,6 +1098,18 @@ class Studio:
 
     def like(self):
         if self.report:
+            checks=self.data.get("checks",{})
+            if checks.get("review_digest") and self.video and self.video.is_file():
+                if messagebox.askyesno("Reviewed export","Have you reviewed the flagged export and want to add it to Auto Mix?"):
+                    import reference_library as library
+                    try:
+                        saved=library.archive(self.video,self.report,ROOT/"style reference"/library.SAVED,approved=True)
+                    except (OSError,ValueError,KeyError) as error:
+                        messagebox.showerror("Save reference",str(error))
+                        return
+                    if not saved:
+                        messagebox.showerror("Save reference","The video no longer matches the checked export. Export again.")
+                        return
             favorite(self.report)
             self.status.configure(text="Style saved locally. Select learned pace for future edits.")
 

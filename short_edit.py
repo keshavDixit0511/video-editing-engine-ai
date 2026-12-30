@@ -52,7 +52,8 @@ def arguments(commands):
     p.add_argument("--no-clean",action="store_true")
     p.add_argument("--sfx",action="store_true",help="enable transition sounds")
     p.add_argument("--benchmark-gpu",action="store_true",help="compare CUDA decoding and OpenCL processing against software")
-    p.add_argument("--flowers",choices=["auto","on","off"],default="auto",help="floral double exposure from reference, forced on or disabled")
+    p.add_argument("--preserve-speech",action="store_true",help="transcribe a flower portrait while retaining its original timing")
+    p.add_argument("--flowers",choices=["auto","on","off"],help="floral double exposure from reference, forced on or disabled")
     p.add_argument("--blueprint",action="store_true",help="scan the pacing reference frame by frame and map its effects")
     p.add_argument("--polish",action="store_true",help="score music beats, wording, reference pacing and scene brightness")
     p.add_argument("--stabilize",action="store_true",help="smooth camera jitter with optical flow")
@@ -73,6 +74,11 @@ def edit(args, work):
         except ValueError as error:
             raise SystemExit(str(error)) from error
         recipe = report["recipe"]
+        controls=recipe.get("controls",{})
+        if (args.ref or args.style or (args.preserve_speech and not controls.get("preserve-speech")) or (args.flowers and args.flowers!=controls.get("flowers","auto"))
+            or (args.look and args.look!=controls.get("look","auto")) or args.preset!="auto"
+            or (args.blueprint and not controls.get("blueprint"))):
+            raise SystemExit("Style or references changed. Build a new plan without --plan.")
         args.take=Path(recipe["take"])
         args.start=recipe["start"]
         args.seconds=recipe["seconds"]
@@ -85,25 +91,27 @@ def edit(args, work):
         raise SystemExit("Put your talking-head video with sound in 'raw videos' first.")
     args.take = take.resolve()
     refs = []
-    if report is None and not args.style:
-        pool = list(args.ref or [])
-        if args.blueprint and args.ref and any(not p.is_file() or p.resolve()==args.take for p in pool):
-            raise SystemExit("Choose a readable reference different from your take.")
-        standalone_flowers=args.flowers=="on" and not pool and not args.blueprint
-        if standalone_flowers and args.look=="auto":
-            args.look="clean"
-        if not standalone_flowers and len(pool)<(1 if args.blueprint else 2):
-            for folder in ("style reference", Path("style reference")/SAVED):
-                pool.extend(sorted(videos(folder), key=lambda p:p.stat().st_mtime, reverse=True))
-        refs = list(dict.fromkeys(p.resolve() for p in pool if p.is_file()))
-        if args.take in refs:
-            refs.remove(args.take)
-        if args.blueprint and not refs:
-            raise SystemExit("Frame Blueprint needs at least one reference.")
-        if len(refs)<(1 if args.blueprint else 2):
-            if (args.look=="auto" and args.preset=="auto") or args.ref:
-                raise SystemExit("Add two or more videos to References, or clear Styles and choose a specific Look.")
-            refs=[]
+    if report is None:
+        args.flowers=args.flowers or "auto"
+        chosen=args.style or args.look!="auto" or args.preset!="auto" or args.flowers=="on"
+        if chosen:
+            args.mode="Style only"
+            args.blueprint=bool(args.style and args.blueprint)
+            if args.ref:
+                print("Style only. Attached references are inactive.")
+        else:
+            pool=list(args.ref or [])
+            if any(not p.is_file() or p.resolve()==args.take for p in pool):
+                raise SystemExit("Choose a readable reference different from your take.")
+            if not pool:
+                for folder in ("style reference", Path("style reference")/SAVED):
+                    pool.extend(sorted(videos(folder),key=lambda p:p.stat().st_mtime,reverse=True))
+            refs=list(dict.fromkeys(p.resolve() for p in pool if p.resolve()!=args.take))
+            if not refs:
+                raise SystemExit("Add a reference or choose a Style.")
+            args.mode="Single reference" if len(refs)==1 else "Auto Mix"
+            args.blueprint=True
+        print("Editing mode:",args.mode,flush=True)
     if not 1 <= args.seconds <= 180 or not math.isfinite(args.start) or args.start<0:
         raise SystemExit("Use --seconds 1 to 180 and a nonnegative --start.")
     cuts = []

@@ -25,7 +25,8 @@ def digest(path):
 def template(report):
     """Record the final edit choices, without source paths, dialogue or a nested family tree."""
     style=report["style"]
-    timeline=report["timeline"]
+    from render_clock import visible_events
+    timeline=dict(report["timeline"],events=visible_events(report["timeline"]))
     out={key:deepcopy(style[key]) for key in FIELDS if key in style}
     out.setdefault("typeface","Segoe UI Black")
     transitions=[x["kind"] for x in timeline["events"] if not x.get("covered") and x["kind"] in ("whip","wipe","push","rack")]
@@ -55,19 +56,23 @@ def template(report):
             out[k]=style[k]
     if timeline.get("flowers"):
         effect=timeline["flowers"]
-        profile["floral"]=dict(times=[round(t/30,3) for t in effect["ticks"][:-1]],
+        times=[t/30 if effect.get("timing")=="music" else shifted(timeline,t)/30 for t in effect["ticks"][:-1]]
+        profile["floral"]=dict(times=sorted({round(t,3) for t in times if t<profile["seconds"]}),
                                intensity=effect["intensity"],saved=True)
     out["measurements"]=[profile]
     return out
 
 
-def archive(video,report_path,folder):
+def archive(video,report_path,folder,*,approved=False):
     """Publish a pair together. A crash cannot leave a partially copied MP4 as a candidate."""
     report=json.loads(report_path.read_text(encoding="utf8"))
     qa=report.get("checks",{})
     from render_clock import SIZES
     if not qa.get("full_decode") or qa.get("video") not in [[w,w*16//9] for w in SIZES]:
         return None
+    if qa.get("issues") or qa.get("review_required") or report.get("review_source_seconds"):
+        if not approved or qa.get("review_digest")!=digest(video):
+            return None
     folder.mkdir(parents=True,exist_ok=True)
     fingerprint=digest(video)
     base=folder/video.stem
@@ -196,12 +201,17 @@ def select(items,words,seconds,observations,*,frame_paths=None):
     selected=set()
     originals=[i for i,x in enumerate(items) if not x[2]]
     result={}
+    scans={}
     for role,fields in ROLES.items():
         pool=list(range(len(items)))
-        if role=="Captions" and len(items)>1:
-            pool=[i for i in pool if i not in selected]
+        if frame_paths is not None and role in ("Motion","Pacing","Captions"):
+            pool=[i for i in pool if not items[i][0].get("floral")] or pool
+        if role=="Captions" and len(pool)>1:
+            alternatives=[i for i in pool if i not in selected]
+            if frame_paths is None or any(items[i][0].get("caption_samples",0)>=3 for i in alternatives):
+                pool=alternatives
             if originals and not selected.intersection(originals):
-                pool=originals
+                pool=[i for i in pool if i in originals] or pool
         if len(originals)>=2 and any(items[i][2] for i in selected):
             pool=[i for i in pool if not items[i][2] or i in selected]
         def score(i,role=role):
@@ -219,24 +229,29 @@ def select(items,words,seconds,observations,*,frame_paths=None):
         selected.add(i)
         p,s,_=items[i]
         rank=1+sum(other[role]>scores[i][role] for other in scores)
+        if frame_paths is not None and role in ("Motion","Pacing","Captions"):
+            import blueprint
+            try:
+                if i not in scans:
+                    scans[i]=blueprint.extract(frame_paths[id(p)])
+                if role=="Pacing":
+                    result["blueprint"]=deepcopy(scans[i])
+                elif assignments["Pacing"]["reference"]!=p["reference"]:
+                    result["blueprint"][role]=scans[i]
+            except (ValueError,OSError,blueprint.cv2.error) as error:
+                raise SystemExit(f"Frame Blueprint analysis failed: {error}") from error
         if role=="Pacing":
-            if frame_paths is not None:
-                import blueprint
-                try:
-                    result["blueprint"]=blueprint.extract(frame_paths[id(p)])
-                except (ValueError,OSError,blueprint.cv2.error) as error:
-                    raise SystemExit(f"Frame Blueprint analysis failed: {error}") from error
             edges=[0,*p.get("cuts",[]),p["seconds"]]
             lengths=[b-a for a,b in zip(edges,edges[1:]) if .33<=b-a<=12]
             if len(lengths)>=2:
                 result["rhythm"]=[round(max(.45,min(2,d/median(lengths))),3) for d in lengths[:48]]
             basis=f"At {speed:.1f} words/s" if words else "Using a default pace without subtitles"
             why=(f"{basis}, the target was {target:.1f}s per shot. "
-                 f"This clip ranked first at {s['shot']:.1f}s per shot. Detected cuts: {len(p['cuts'])}.")
+                 f"This clip ranked {rank} overall at {s['shot']:.1f}s per shot. Detected cuts: {len(p['cuts'])}.")
         elif role=="Captions":
             lane=s["caption_y"]
             overlap=sum(abs(y-lane)<.1 for y in hands)
-            why=(("Best eligible match after excluding the pacing clip. " if len(items)>1 else "Single reference. ")
+            why=(("Selected for caption fit and legibility. " if len(items)>1 else "Single reference. ")
                  + ("Limited text detected, so default sizing applies. " if p["caption_samples"]<3 and not items[i][2] else "")
                  + f"{s['words']} words per group. "
                  + (f"{overlap} of {len(hands)} hand positions near the initial line." if hands else "No hand points detected."))
@@ -272,6 +287,10 @@ def select(items,words,seconds,observations,*,frame_paths=None):
             result["grade_name"]=s["grade_name"]
         if role in ("Color","Sound"):
             result[role.lower()+"_reference"]=p
+    if frame_paths is not None:
+        petals=[i for i,(p,_,_) in enumerate(items) if p.get("floral")]
+        if petals:
+            selected.add(max(petals,key=lambda i:items[i][0]["floral"].get("petals",0)))
     result["measurements"]=[items[i][0] for i in sorted(selected)]
     result["sources"]=assignments
     result["reference_count"]=len(items)

@@ -121,6 +121,12 @@ def render_view(plan,notes):
     if not render_clock.all_cuts(plan):
         return plan
     result=deepcopy(plan)
+    result["events"]=render_clock.visible_events(plan)
+    flowers=result.get("flowers")
+    if flowers and flowers.get("timing")=="music":
+        end=render_clock.shifted(plan,plan["frames"])
+        flowers["ticks"]=[t for t in flowers["ticks"] if t<end]+[end]
+        flowers["continuous"]=True
     result["captions"]=[]
     changed=set()
     for line in plan["captions"]:
@@ -219,12 +225,17 @@ def process(args,work,report,refs,cuts,fixes,meter):
         elif refs:
             frame_paths={} if getattr(args,"blueprint",False) else None
             library=reference_library.candidates(refs,take,frame_paths=frame_paths)
+            if len(library)==1:
+                args.mode="Single reference"
+            if args.ref and len(library)!=len(refs):
+                raise SystemExit("An attached reference is duplicated or unreadable. Check References and rebuild.")
         else:
             style=art.standalone("clean" if args.look=="auto" else args.look)
         profiles=[item[0] for item in library] if refs else style.get("measurements",[])
         # Music edits need no speech model. Retain sidecar subtitles and vision tracking.
         portrait=flower_mode=="on" or (flower_mode=="auto" and bool(profiles) and all(p.get("floral") for p in profiles))
-        transcript=(manual_media.subtitles(take,args.start,ident["duration"]) if model_free or portrait
+        speech=portrait and getattr(args,"preserve_speech",False) and not model_free
+        transcript=(manual_media.subtitles(take,args.start,ident["duration"]) if model_free or (portrait and not speech)
                     else transcribe(audiofile,work,args.language,args.hint,ident))
         if not transcript["segments"] and flower_mode=="auto" and any(p.get("floral") for p in profiles):
             transcript=manual_media.subtitles(take,args.start,ident["duration"])
@@ -245,13 +256,14 @@ def process(args,work,report,refs,cuts,fixes,meter):
             active=[s for s in observations if any(a<=s["t"]*tl.FPS<b for a,b in spans)]
             style=reference_library.select(library,words,seconds,active or observations,frame_paths=frame_paths)
             print("Reference mix:",", ".join(k+" from "+v["reference"] for k,v in style["sources"].items()),flush=True)
-        style=decisions.preferences(style,args.pace)
+        style=decisions.preferences(style,"balanced" if args.pace=="learned" and (args.ref or not refs) else args.pace)
+        style["mode"]=getattr(args,"mode","Style only")
         base_type={k:style[k] for k in ("typeface","font")}
         art.direct(style,args.look)
-        story["notes"].append(creative.direct(style,args,"".join(w["word"] for w in words),bool(refs or args.style or args.pace=="learned")))
+        story["notes"].append(creative.direct(style,args,"".join(w["word"] for w in words),True))
         reference_rate=(style["sound_reference"]["onset_rate"] if "sound_reference" in style else
                         sum(r.get("onset_rate",0) for r in style["measurements"])/len(style["measurements"]))
-        music,beats=short_sound.choose(ROOT,"off" if portrait and args.music=="auto" else args.music,seconds,style["shot"],reference_rate)
+        music,beats=short_sound.choose(ROOT,"off" if (portrait or args.ref or not refs) and args.music=="auto" else args.music,seconds,style["shot"],reference_rate)
         offset,beats=short_sound.align(beats,spans)
         if refs:
             style["sections"]=reference_library.sections(style,words,seconds)
@@ -268,9 +280,17 @@ def process(args,work,report,refs,cuts,fixes,meter):
         wave_scale=max(1,float(np.percentile(peaks,98)))
         plan["waveform"]=np.clip(np.rint(np.sqrt(np.concatenate([peaks[a:b] for a,b in spans])/wave_scale)*10),0,10).astype(int).tolist()
         plan["music_offset"]=offset
-        if not args.no_broll and not portrait:
+        if not args.no_broll and not portrait and refs and not args.ref:
             plan["cutaways"]=director_fx.cutaways(args.broll,plan,work)
+        if refs and args.ref:
+            # Automatic number cards and generic titles have no reference evidence.
+            plan["callouts"]=[]
+            keys=style["blueprint"].get("Captions",style["blueprint"])["keys"]
+            if args.no_titles or sum(bool(k["ink"] and k["ink"]["height"]>.18) for k in keys)<2:
+                plan["titles"]=[]
         if style.get("layout"):
+            if args.blueprint:
+                plan["events"]=[e for e in plan["events"] if e.get("reason")=="manual"]
             import style_layout
             try:
                 slots=style_layout.adapt(plan,style["layout"],not args.no_titles,bool(args.style))
@@ -284,8 +304,7 @@ def process(args,work,report,refs,cuts,fixes,meter):
             if not style.get("blueprint"):
                 raise SystemExit("Choose a style saved with Frame Blueprint or select a video reference.")
             summary=blueprint.apply(plan,style,observations,not args.no_titles)
-            if not portrait:
-                story["notes"].append(summary)
+            story["notes"].append(summary)
         match=max((p for p in style["measurements"] if p.get("floral")),
                   key=lambda p:p["floral"].get("petals",0),default=None)
         if flower_mode=="on" or (flower_mode=="auto" and match):
@@ -295,8 +314,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
                 evidence="saved floral template" if profile.get("saved") else f"{profile['petals']} petal-shaped highlight changes"
                 reason=f"{match['reference']} ({evidence})"
             style["flower_reason"]=reason
-            if portrait:
-                plan["events"]=[e for e in plan["events"] if e.get("reason")=="saved reference"]
+            if flower_mode=="on" or all(p.get("floral") for p in profiles):
+                plan["events"]=[e for e in plan["events"] if e.get("reason") in ("manual","saved reference") or e.get("locked")]
                 args.no_clean=True
             story["notes"].append(floral.arrange(plan,profile))
             print("Flowers:",reason,flush=True)
@@ -306,11 +325,11 @@ def process(args,work,report,refs,cuts,fixes,meter):
                 hook[field]=round(hook[field]+args.start,3)
         if sum(s["turn"] for s in observations)>len(observations)*.22:
             review.append([0,"Frequent head turns. Review framing."])
-        controls={"flowers":flower_mode,"blueprint":getattr(args,"blueprint",False),"polish":getattr(args,"polish",False),"model-free":model_free,"preset":args.preset,"motion":args.motion,"grade":args.grade,"font":args.font,
+        controls={"preserve-speech":getattr(args,"preserve_speech",False),"look":args.look,"flowers":flower_mode,"blueprint":getattr(args,"blueprint",False),"polish":getattr(args,"polish",False),"model-free":model_free,"preset":args.preset,"motion":args.motion,"grade":args.grade,"font":args.font,
                   "language":args.language or "auto","pace":args.pace,"remove":", ".join(args.remove),
                   "fix":", ".join(args.fix),"no-broll":args.no_broll,"no-titles":args.no_titles,
                   "tight":args.tight,"best":args.best}
-        backend=("SRT" if transcript["segments"] else "Off") if model_free or portrait else "Faster Whisper small, INT8"
+        backend=("SRT" if transcript["segments"] else "Off") if model_free or (portrait and not speech) else "Faster Whisper small, INT8"
         report=dict(source=take.name,style=style,timeline=plan,story=story,speech_backend=backend,
             recipe=dict(controls=controls,base_type=base_type,refs=[str(p.resolve()) for p in args.ref or []],
                         speaker=args.speaker,take=str(take),signature=source,start=args.start,seconds=args.seconds,window=window,
@@ -479,6 +498,8 @@ def process(args,work,report,refs,cuts,fixes,meter):
         stats["cleanup_frames"]=plan.get("cleanup_frames",0)
         stats["issues"]=list(dict.fromkeys(stats["issues"]))
         stats["review_required"]=bool(stats["issues"] or report["review_source_seconds"])
+        if stats["review_required"] and not args.preview:
+            stats["review_digest"]=reference_library.digest(target)
         report["checks"]=stats
         sheet=work/"review.jpg"
         outputs.update({".mp4":target,".review.jpg":sheet})

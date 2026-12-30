@@ -78,6 +78,10 @@ def checkpoints(plan):
     count=plan["render_frames"]
     rate=float(Fraction(plan["render_rate"]))
     points={0,count-1,count//2}
+    blooms=plan.get("flowers",{}).get("ticks",[])
+    for a,b in zip(blooms,blooms[1:]):
+        for t in (a,(a+b)/2,b-1):
+            points.add(round(t*rate/30) if plan["flowers"].get("continuous") else presentation_frame(plan,t))
     for a,b in caption_ranges(plan):
         points.update((a-1,a,b-1,b))
     for key in ("events","titles","callouts","cutaways"):
@@ -304,6 +308,10 @@ def coverage_issues(plan,drawn):
         compare(f"Caption {i+1}",first,last)
     if plan.get("flowers"):
         compare("Flowers",0,len(ticks))
+        sampled=drawn.get("Bloom samples",[0])[0]
+        visible=drawn.get("Visible blooms",[0])[0]
+        if sampled and visible<sampled*.6:
+            issues.append(f"Flower detail visible at {visible} of {sampled} checks. Review overlay opacity and framing.")
     for e in plan.get("events",[]):
         if e["kind"]=="type-window" and not e.get("covered"):
             check(f"Text window {e['frame']}",e["frame"],e["frame"]+e.get("duration",8))

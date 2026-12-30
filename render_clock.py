@@ -242,3 +242,26 @@ def source_filter(plan):
     while len(terms)>1:
         terms=["("+"+".join(terms[i:i+16])+")" for i in range(0,len(terms),16)]
     return "select='" + terms[0]+"',"
+
+
+def visible_events(plan,*,with_source=False):
+    cuts=all_cuts(plan)
+    if not cuts:
+        events=plan.get("events",[])
+        return [(e,e) for e in events] if with_source else events
+    pairs=[(dict(e),e) for e in plan.get("events",[]) if not any(a<=e["frame"]<b for a,b in cuts)]
+    events=[e for e,_ in pairs]
+    # The music bed runs continuously after picture cuts. Keep its cues on that clock.
+    beats=[]
+    if plan.get("music_beats"):
+        end=shifted(plan,plan["frames"])
+        beats=[b for b in plan["music_beats"] if b<end]
+    for e in events:
+        if beats and e.get("reason")=="music beat" and not e.get("locked"):
+            beat=min(beats,key=lambda b:abs(b-e["frame"]))
+            tick=original(plan,beat/30)
+            if (tick+e.get("duration",1)<plan["frames"] and
+                all(abs(other["frame"]-tick)>=18 for other in events if other is not e)):
+                e["frame"]=tick
+    pairs.sort(key=lambda pair:pair[0]["frame"])
+    return pairs if with_source else [e for e,_ in pairs]

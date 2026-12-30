@@ -6,12 +6,20 @@ Turn a talking-head recording into a vertical short with your own voice, timed c
 
 [One-click setup](#install-on-windows) · [Automatic updates](#automatic-updates) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Manual install](#manual-install) · [Command line](#other-engine-commands)
 
-## Reels Studio 3.0 Preview
+## Reels Studio 3.1 Preview
 
-Windows installations with **Updates** receive this version through the existing update channel. Save your work, choose **Updates → Check now**, then **Restart & update** when ready. Confirm **Reels Studio 3.0 Preview** in the title bar. Upgrading from 2.3 RC reuses your existing models and dependencies.
+Choose **Take**, check the mode shown beneath the file selectors, then click **Build plan**.
 
-1. Open Studio, choose your take and select **Styles**. Choose one reference for a direct match or several for Auto Mix.
-2. Under **Editing options**, enable **Frame Blueprint** and build a new plan. The pacing reference is scanned at its native frame cadence for up to 180 seconds. The other references still contribute their normal style roles.
+| Your choice | What Studio uses |
+| --- | --- |
+| **Style only** | Select editorial, clean or impact in **Style**, choose a Content preset, or turn Flowers on. Attached references stay inactive until you reset these choices to auto. |
+| **Single reference** | Keep Style, Content and Flowers on auto and choose one clip under **Refs**. Only that clip guides the style. |
+| **Auto Mix** | Ctrl-select multiple clips under **Refs**. Studio scores this group for pacing, type, motion, color and sound. One clip can win several roles. A floral overlay can accompany another clip's transitions. |
+
+With no selection Studio searches your local reference library. An empty library needs a style or a reference. Selecting a style or attaching references also disables automatic library music and B-roll. You can still select music and add your own tracks. Changing the mode requires rebuilding the plan.
+
+1. Frame Blueprint runs automatically on winning timing, caption and motion sources. It scans up to 180 seconds per source. It approximates supported effects and can miss unfamiliar graphics.
+2. For a flower portrait with speech, enable **Flower speech** (CLI `--preserve-speech`) to use the existing offline transcription tool while preserving timing. **Skip models** uses sidecar subtitles.
 3. Open **Why these references?** to compare reference timestamps with the planned transitions and their timing cues. Preview before exporting. Adjust transitions in the timeline if a detected flash, large color region or uniform ending was misclassified.
 4. Reuse an edit with `--style` and `--blueprint`. The edit JSON contains timing, movement and color measurements. The frame scan cache under `.cache/references` stores no source images or sound.
 
@@ -23,7 +31,7 @@ The mapper preserves speech cuts and maps effects to nearby edit joins, gestures
 
 ### Floral double exposure
 
-Choose your recording and select the flower video under **Styles**. Turn on **Frame Blueprint** for a single reference. For Auto Mix, select several clips. Leave **Flowers** set to **auto**, build a new plan, then open **Why these references?** to see the match and timing. **On** forces the treatment even without a reference. **Off** disables it. Rebuild the plan after changing this setting.
+Choose your recording and select the flower video under **Refs**. For Auto Mix, select several clips. Leave **Flowers** set to **auto**, build a new plan, then open **Why these references?** to see the match and timing. **On** forces the treatment even without a reference. **Off** disables it. Rebuild the plan after changing this setting.
 
 The detector checks the first 45 seconds of reference footage at five samples per second. It looks for repeated warm, petal-shaped changes over a persistent background. It can miss cool, subtle or static overlays and mistake other changing shapes for petals. Studio draws four original flower designs locally. It never imports the reference soundtrack, faces or watermarks.
 
@@ -84,7 +92,7 @@ For development checks, run `python -m unittest discover` and `python verify_exp
 
 This is an **online installer**. It includes the editor, templates, guide and sample image. Larger components download on first setup. Windows may show an unknown publisher warning because the installer is unsigned. Use the download from this repository and check the [published checksum](https://github.com/keshavDixit0511/video-editing-engine-ai/blob/main/installer/ReelsStudioSetup.exe.sha256) if needed. Keep your Windows security settings enabled.
 
-Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste that path into File Explorer to find `Open Studio.cmd`, `raw videos`, `style reference` and `export`. The private tools don't replace your system's Python, Node.js or FFmpeg. A previous Git clone stays separate. Copy any media you want to reuse into the new installation or select it with **Take** and **Styles**.
+Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste that path into File Explorer to find `Open Studio.cmd`, `raw videos`, `style reference` and `export`. The private tools don't replace your system's Python, Node.js or FFmpeg. A previous Git clone stays separate. Copy any media you want to reuse into the new installation or select it with **Take** and **Refs**.
 
 - **Interrupted setup** — Use **View log**, check your connection and select **Retry**. You can also close Studio and run the same installer again. Verified tool downloads are reused. Once setup succeeds, running the installer again checks for updates.
 - **Privacy** — Editing a recording runs locally after setup. The updater reads public files from GitHub without uploading your recordings, plans or settings. There is no paid API key. The optional **demo** and text-to-speech commands send the supplied script to Microsoft Edge TTS over the internet.
@@ -94,7 +102,7 @@ Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste 
 
 ## Automatic updates
 
-**Studio 3.0 Preview** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
+**Studio 3.1 Preview** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
 
 **Already using the first Windows installer?** If there is no **Updates** button next to Reels Studio, finish your export, close Studio and run the [new Windows setup](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe) **once**. It adds the updater to your existing installation and reuses its tools, models and projects. Keep using the same desktop shortcut. New installations include the updater.
 
@@ -175,7 +183,7 @@ Look for a Tk version, the message `Faster Whisper small loaded on CPU (INT8)`, 
 From the start screen, select **Choose recording** or reopen a project from **Recent edits**. **Ctrl+O** opens a saved plan and **Ctrl+S** saves a copy.
 
 1. **Take** opens your recording. Choose a video with audible speech, ideally a vertical clip of one person. Studio creates its media folders on first launch. You can also put your recording in `raw videos` and leave Take blank to use the newest file.
-2. **Choose a style.** For a first run with no references, keep **Styles** on **Auto Mix** and set **Look** to **editorial**, **impact** or **clean**. For Auto Mix, click **References**, copy at least two different videos into that folder, keep **Styles** on **Auto Mix** and choose **auto**.
+2. **Choose a style or references.** Select a built-in Style or leave it on auto and choose clips under **Refs**.
 3. **Build plan** analyzes the clip. Use **Fine tune** to start with a 30-second maximum and **No music** to hear the original voice. Check the suggested cuts and uncertain words. For Auto Mix, click **Why these?** to see which clips contributed and why.
 4. **Preview** renders a draft. Click **Play video** to check the crop, timing and spelling. Click a colored timeline block to select its row, or filter **All tracks** to **Caption**. Double-click a caption or press Enter to revise it. Select a caption and choose **+ Insert** to try the included `samples\cutaways\reel-film.png` or your own media. Preview again after any changes.
 5. **Export video** saves the final video. Click **Open exports** to find the MP4, SRT, cover, review sheet and edit plan. Use **Load edit** to reopen the `.edit.json` file. Keep the original footage and any inserts in place.
@@ -243,14 +251,14 @@ This option uses a center crop, a fixed upper-middle exclusion zone for captions
 | A command is not recognized | Open a new PowerShell window. Check the tool's installation and PATH. Use `npm.cmd` for the commands above. |
 | Studio closes immediately | Open PowerShell in the project folder and run `.\.venv\Scripts\python.exe studio.py` to see the error. If Tk is missing, enable Tcl/Tk in the Python installer. |
 | A model or the browser is missing | Reconnect to the internet and rerun the corresponding download command in step 3. Keep the project `.cache` and your user account's Hugging Face and Hyperframes caches. |
-| Auto Mix asks for more references | Use two distinct videos other than the raw recording. Duplicate copies count once. With an empty library, choose a built-in Look and clear Styles. |
+| Studio needs a reference | Choose a built-in Style or pick one or more distinct readable clips different from your take. |
 | Rendering is slow | Start with a shorter draft, close memory-heavy apps and preview before exporting. The command-line `--cpu` flag forces software encoding. |
 
 ## Desktop editing controls
 
 ### Choose a look and place graphics
 
-- Leave **Look** on **auto** to match your speaking rate and the selected reference rhythm. **Why these?** explains the choices. With no reference library yet, pick one of the three looks and clear manual Styles with **×** to start with a built-in template. Auto Mix requires two distinct clips.
+- Leave **Style** and **Content** on **auto** for reference matching. Open **Why these references?** to review each choice.
 - Try **editorial** for a serif headline, dark caption strip and a light photo frame. **impact** uses uppercase captions, an animated underline and faster camera moves. **clean** uses a smaller caption treatment and simpler inserts. A chosen reference palette stays in the mix.
 - Enter `Keshav | Video editor` in **Name | Role** to add a speaker introduction. If there's no clear reading window near the opening, Studio skips it and adds a note.
 - Click **Build plan**. Double-click **Headline** to change the large word behind the speaker. Select a **Caption** and click **+ Insert** to put an image or clip at that exact line. **Frame** preserves all edges, **fill** center-crops to portrait and **auto** chooses by aspect ratio. Set 0.5 to 15 seconds. Overlapping inserts are replaced. Double-click a **B-roll** row to remove it or change its framing.
@@ -261,11 +269,11 @@ Read the [engineering review](ENGINE_REVIEW.md) for test results and known limit
 
 ### Automatic reference mix
 
-**Build plan** scores the reference library against the edited speech rate, framing, hand positions, lighting and contrast. Studio assigns two to five distinct sources across pacing, captions, motion, color and sound. Extra sources are used when their measured fit warrants a change. The first rows in Edit Review show which clips guided each decision. Match scores are estimates of stylistic fit, not ratings of video quality.
+**Build plan** scores the reference library against the edited speech rate, framing, hand positions, lighting and contrast. Studio assigns sources across pacing, captions, motion, color and sound. Extra sources are used when their measured fit warrants a change. The first rows in Edit Review show which clips guided each decision. Match scores are estimates of stylistic fit, not ratings of video quality.
 
-To restrict the pool, click **Styles** and Ctrl-select at least two files. Choosing just one adds it to the library candidates for that run. The raw take and byte-identical copies are excluded. Previously analyzed clips are cached locally. Your first run with many references may take longer.
+Click **Refs** to restrict the pool. One clip stays isolated. Ctrl-select several to mix. Choose distinct files different from your take. Measurements are cached locally.
 
-**Export video** keeps a separate MP4 and compact .style.json file in **style reference / Studio edits** after the export checks pass. The next automatic mix considers these alongside your original references. It can use up to one previous edit when at least two original references are available. Plans and previews do not enter the library. Keep each pair together. This uses additional disk space, roughly the size of one extra MP4 per export.
+**Export video** keeps a separate MP4 and compact .style.json file in **style reference / Studio edits** after the export checks pass. The next automatic mix considers these alongside your original references. It can use up to one previous edit when at least two original references are available. Plans and previews do not enter the library. Keep each pair together. This uses additional disk space, roughly the size of one extra MP4 per export. Flagged exports stay in export. Review the result, then choose **Save favorite** and confirm to approve the checked video for Auto Mix.
 
 The style template contains settings for new footage. Your words, cut list and original recording stay out of the template. To reuse the settings directly, use `--style "style reference\Studio edits\render.style.json"` with the actual saved filename. **Load edit** instead opens a specific finished project with its original footage. **Save favorite** remains optional.
 

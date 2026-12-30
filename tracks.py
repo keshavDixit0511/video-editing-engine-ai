@@ -174,7 +174,7 @@ class Layers:
                 vf=(f"fps={self.rate},trim=start_frame={skip},setpts=PTS-STARTPTS,scale={w}:{h}:"
                     f"force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}:exact=1")
                 if clip.get("placement")=="frame":
-                    vf=vf.split("scale=")[0]+f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos"
+                    vf=vf.split("scale=")[0]+f"scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,format=bgra,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black@0"
                 cmd=["ffmpeg","-nostdin","-v","error","-threads","2","-filter_threads","2","-ss",str(clip["offset"]),
                      "-i",str(path),"-an","-vf",vf,"-fps_mode","passthrough","-f","rawvideo","-pix_fmt","bgra","pipe:1"]
                 self.open[i]=(subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL),None,(h,w,4))

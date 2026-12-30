@@ -233,8 +233,20 @@ def map_events(plan,data,observations,allow_text):
 def apply(plan,style,observations,allow_text):
     data = style['blueprint']
     events = map_events(plan,data,observations,allow_text)
-    if events:
-        plan['events'] = events
+    if style.get("mode")=="Single reference":
+        # A missing word or join should not introduce a different effect.
+        kinds={cue["t"]:cue["kind"] for cue in data["cues"]}
+        events=[e for e in events if e["kind"]==kinds[e["reference_time"]]]
+    fixed=[e for e in plan.get('events',[]) if e.get('locked') or e.get('reason') in ('manual','saved reference')]
+    events=[e for e in events if all(abs(e['frame']-f['frame'])>=18 for f in fixed)]
+    motion=data.get('Motion',data)
+    if motion is not data and motion['cues']:
+        for e in events:
+            cue=min(motion['cues'],key=lambda c:abs(c['t']/motion['active']-e['reference_time']/data['active']))
+            if cue['kind'] not in ('match','type-window') and e['kind']!='type-window':
+                e.update(kind=cue['kind'],motion_time=cue['t'])
+    plan['events']=sorted(fixed+events,key=lambda e:e['frame'])
+    data=data.get('Captions',data)
     total = plan['frames']
     keys = data['keys']
     # Translate ink and motion into portrait-safe values at actual phrase boundaries.
@@ -242,7 +254,10 @@ def apply(plan,style,observations,allow_text):
         at = caption['frame']*data['active']/total
         shapes = [r['ink'] for r in keys if at-.14<=r['t']<=at+.35 and r['ink']]
         if len(shapes)>=2:
-            first,last = shapes[0],shapes[-1]
+            n=min(3,len(shapes)//2)
+            def center(group):
+                return {k:float(np.median([s[k] for s in group])) for k in ('x','y','height')}
+            first,last = center(shapes[:n]),center(shapes[-n:])
             if abs(last['x']-first['x'])>.11:
                 caption['reference_motion']='slide'
             elif last['height']>first['height']*1.16:
@@ -259,6 +274,8 @@ def apply(plan,style,observations,allow_text):
                                x=max(.39,min(.61,ink['x'])),y=max(.16,min(.33,ink['y'])),
                                drift=max(-1,min(1,sum(r['dx'] for r in local)*12)))
     # Smooth restrained pushes from motion intensity, retaining the user zoom track.
+    data=motion
+    keys=data['keys']
     camera = {}
     for i,key in enumerate(keys):
         local = keys[max(0,i-2):i+3]
@@ -267,6 +284,7 @@ def apply(plan,style,observations,allow_text):
         camera[tick] = round(min(.045,float(power)*1.6),4)
     plan['reference_zoom'] = list(map(list,camera.items()))
     plan['blueprint_version'] = VERSION
+    data=style["blueprint"]
     return (f"Frame Blueprint measured {data['frames']} frames, used {data['active']:.2f}s "
             f"and mapped {len(events)} of {len(data['cues'])} changes.")
 

@@ -227,6 +227,8 @@ def main():
                 saved=save_final(args,out/(label+".mp4"),out/(label+".edit.json"),ROOT/"style reference")
                 if saved:
                     print("Saved reference and style template:",saved)
+                else:
+                    print("Export kept out of Auto Mix. Review the export checks before using it as a reference.")
             except (OSError,ValueError,KeyError,IndexError) as issue:
                 raise SystemExit(f"MP4 exported to {out}. Reference copy failed: {issue}")
 

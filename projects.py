@@ -232,6 +232,8 @@ def manage(ui,root):
 def prepare(data,base,settings):
     import art_direction as art
     changed={k for k in settings if k!="template-mode" and settings[k]!=base.get(k)}
+    if "look" in changed and data.get("style",{}).get("mode"):
+        raise ValueError("Style changed. Build a new plan to switch editing modes.")
     if changed-{"look","speaker","platform","fps","width","interpolate","ramp","font","motion","grade","benchmark-gpu","stabilize"}:
         raise ValueError("Source or timing settings changed. Restore the original settings or build a new plan.")
     data=deepcopy(data)

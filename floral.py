@@ -170,6 +170,7 @@ class Exposure:
     """Composite over the camera only. Captions and user overlays remain independent."""
     def __init__(self,settings,grade):
         self.ticks=settings['ticks']
+        self.exposure=np.empty((960,540,3),'f')
         self.strength=settings['intensity']
         self.grade=grade
         u=np.linspace(0,1,256)
@@ -182,11 +183,13 @@ class Exposure:
         from motion import ease
         h,w=frame.shape[:2]
         size=(w,h)
-        if eyes is None:
+        uncertain=eyes is None
+        if uncertain:
             eyes=np.float32([[.39,.35],[.61,.35]])
         cx,cy=eyes.mean(axis=0)*[540,960]
         # Fixed scratch resolution keeps working memory bounded at 4K.
-        exposure=np.zeros((960,540,3),'f')
+        exposure=self.exposure
+        exposure.fill(0)
         j=bisect_right(self.ticks,t)-1
         for i in range(max(0,j-1),min(len(self.ticks)-1,j+2)):
             a,b=self.ticks[i:i+2]
@@ -208,7 +211,8 @@ class Exposure:
             cv2.addWeighted(exposure,1,layer,opacity,0,dst=exposure,dtype=cv2.CV_32F)
         protect=np.ones_like(self.x)
         for x,y in eyes:
-            protect*=1-.74*np.exp(-((self.x-x*90)/11)**2-((self.y-y*160)/7)**2)
+            radius=10 if uncertain else 7
+            protect*=1-.84*np.exp(-((self.x-x*90)/12)**2-((self.y-y*160)/radius)**2)
         exposure*=cv2.resize(protect,(540,960))[:,:,None]
         if self.grade:
             frame=cv2.LUT(frame,self.lut)
@@ -218,8 +222,14 @@ class Exposure:
             if .03<mask.mean()<.97:
                 shade*=.31+.69*cv2.GaussianBlur(mask,(5,5),1.1)
         shade*=.24+.76*ease(t/11)
+        # Apply the same float mask in strips to avoid a full 4K RGB float buffer.
         factor=cv2.resize(shade,size)
-        base=cv2.multiply(frame,cv2.merge([factor]*3),dtype=cv2.CV_8U)
+        base=np.empty_like(frame)
+        for y in range(0,h,256):
+            rows=slice(y,y+256)
+            cv2.multiply(frame[rows],cv2.merge([factor[rows]]*3),dst=base[rows],dtype=cv2.CV_8U)
+        if getattr(self,"probe",False):
+            self.base_sample=cv2.resize(base,(90,160),interpolation=cv2.INTER_AREA)
         layer=cv2.resize(cv2.convertScaleAbs(exposure),size)
         # Screen in byte space, preserving the full-resolution camera detail.
         out=cv2.bitwise_not(cv2.multiply(cv2.bitwise_not(base),cv2.bitwise_not(layer),scale=1/255))
