@@ -33,6 +33,26 @@ The audit followed the Windows launchers and desktop editor through media select
 
 ## Laptop performance checks
 
+### Reels Studio 2.2 renderer
+
+For the local comparison against release b89685a, a saved two-reference Auto Mix plan produced a five-second, 600-frame portrait MP4 at 1080 × 1920 and 120 fps. The test used cached analysis and NVENC, including export checks. The timer excluded loading the Python modules and the independent stream comparison.
+
+| Three alternating runs per version | 2.2 RC | Revised |
+|---|---:|---:|
+| Median elapsed time | 15.676 s | 14.969 s |
+| Observed range | 13.552–15.763 s | 13.532–15.115 s |
+| Largest sampled process tree | 701 MiB | 704 MiB |
+
+The median was 4.5% lower. The ranges overlap, so the size of any gain on another recording is uncertain. All six exports and two additional GPU-test exports matched byte for byte for the MP4, subtitle file, cover and review sheet. The independently decoded video and audio stream hashes also matched.
+
+Fast Anything 4.0.1 identified grading and foreground titles as major costs. A bounding-box blend experiment failed to show an improvement and was discarded. Studio now checks all 256 possible input values per channel before replacing a lookup table with an exact constant adjustment. It skips redundant blends and keeps the original processing for mixed masks. Title masks use the upper half only when the complete title and interpolation margin fit. Crop buffers alternate while the previous output is being encoded. Each caption stream retains at most one prepared tile, with a 400,000-pixel limit on cached output.
+
+A separate Fast Anything grading benchmark exercised four cases with 45 frames each, including neutral, uniform-shift, empty skin mask and mixed skin mask. Five runs were inconclusive. With nine runs per version the median fell from 1.225 to 1.076 seconds, with a 95% speedup interval of 1.10–1.18×. Session `mya5x7sc-688423892a` selected trial `a1` with exact output hashes. This measures the grading benchmark only.
+
+**Test GPU** includes transfers in its timings. In the completed RTX 3050 comparison, the CPU won crop (0.95 vs 9.71 ms), grade (1.99 vs 4.70 ms) and blend (0.84 vs 5.73 ms). The encoder still used NVENC. See `checks.gpu_status` and `checks.gpu_comparison` in the edit report for per-run results. Low memory can skip the test. Use `python -m unittest test_rc.RenderParity` to check the optimized paths without any model downloads.
+
+### Earlier renderer benchmark
+
 On the RTX 3050 laptop, a saved Auto Mix plan rendered a 4.23-second practice reel with 508 frames at 1080 × 1920 and 120 fps. The 50 fps stock footage includes held frames, captions, a masked headline, a transition and grading. NVENC used the same preset and quality settings throughout. Fast Anything 4.0.1 measured three runs per version with cached analysis and Python profiling enabled. The timing includes local output checks. It excludes first-time speech transcription and reference analysis.
 
 | Measurement | Before | After |

@@ -42,18 +42,24 @@ class Compute:
     def __init__(self,enabled,canvas):
         self.enabled=set()
         self.metrics={}
-        if not enabled or psutil.virtual_memory().available<2*1024**3:
+        self.status="disabled"
+        if not enabled:
+            return
+        if psutil.virtual_memory().available<2*1024**3:
+            self.status="skipped: less than 2 GiB free RAM"
             return
         try:
             try:
                 result=subprocess.run(["nvidia-smi","--query-gpu=memory.free","--format=csv,noheader,nounits"],
                                       capture_output=True,text=True,timeout=3)
                 if not result.returncode and min(map(int,result.stdout.split()))<max(768,canvas[0]*canvas[1]*140//2**20):
+                    self.status="skipped: insufficient free video memory"
                     return
             except (ValueError,OSError,subprocess.TimeoutExpired):
                 pass
             cv2.ocl.setUseOpenCL(True)
             if not cv2.ocl.useOpenCL():
+                self.status="skipped: OpenCL unavailable"
                 return
             w,h=canvas
             frame=np.random.default_rng(123).integers(0,256,(h,w,3),np.uint8)
@@ -61,22 +67,40 @@ class Compute:
             lut=np.tile(np.arange(255,-1,-1,dtype=np.uint8)[:,None,None],(1,1,3))
             self.test("crop",lambda x:cv2.warpAffine(x,matrix,canvas,borderMode=cv2.BORDER_REPLICATE),frame)
             self.test("grade",lambda x:cv2.LUT(x,lut),frame)
-            self.test("blend",lambda x:cv2.addWeighted(x,.6,frame,.4,0),frame)
+            # Use genuinely different inputs, as in the skin-protection pass.
+            toned=cv2.LUT(frame,lut)
+            self.test("blend",lambda x:cv2.addWeighted(x,.6,toned,.4,0),frame)
         except (cv2.error,MemoryError):
             self.enabled.clear()
+            self.status="benchmark failed: using CPU"
+            for entry in self.metrics.values():
+                entry["selected"]=False
+        else:
+            self.status="tested: "+cv2.ocl.Device_getDefault().name()
 
     def test(self,name,fn,frame):
-        results=[]
-        for gpu in (False,True):
-            times=[]
-            for _ in range(4):
+        # Interleave samples and charge device transfers and the destination copy.
+        # A mismatch on any sample disqualifies that operation.
+        times=[[],[]]
+        match=True
+        scratch=np.empty_like(frame) if name!="crop" else None
+        for iteration in range(6):
+            for gpu in (False,True):
                 start=perf_counter()
-                out=fn(cv2.UMat(frame)).get() if gpu else fn(frame)
-                times.append(perf_counter()-start)
-            results.append((out,median(times[1:])))
-        (a,cpu),(b,device)=results
-        match=np.array_equal(a,b)
-        self.metrics[name]=dict(cpu_ms=round(cpu*1000,3),gpu_ms=round(device*1000,3),matched=match)
+                if gpu:
+                    out=fn(cv2.UMat(frame)).get()
+                    if scratch is not None:
+                        np.copyto(scratch,out)
+                        out=scratch
+                else:
+                    expected=fn(frame)
+                elapsed=perf_counter()-start
+                if iteration:
+                    times[gpu].append(elapsed)
+            match=match and np.array_equal(expected,out)
+        cpu,device=map(median,times)
+        self.metrics[name]=dict(cpu_ms=round(cpu*1000,3),gpu_ms=round(device*1000,3),matched=match,
+                                samples=len(times[0]),selected=bool(match and device<cpu*.9))
         if match and device<cpu*.9:
             self.enabled.add(name)
 

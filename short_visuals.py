@@ -119,7 +119,21 @@ class Camera:
         if getattr(self,"compute",None) and "crop" in self.compute.enabled:
             out=self.compute.run("crop",cv2.warpAffine,frame,camera,canvas,None,cv2.INTER_LINEAR,cv2.BORDER_REPLICATE)
         else:
-            out=cv2.warpAffine(frame,camera,canvas,flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+            # The encoder can still be reading the preceding canvas.
+            if getattr(self,"recycle_canvas",False):
+                if not hasattr(self,"surfaces"):
+                    self.surfaces=[None,None]
+                self.surfaces.reverse()
+                target=self.surfaces[0]
+            else:
+                target=None
+            if (frame.shape[1::-1]==canvas and camera[0,0]==camera[1,1]==1
+                    and not (camera[0,1] or camera[1,0] or camera[0,2] or camera[1,2])):
+                out=cv2.copyTo(frame,None,target)
+            else:
+                out=cv2.warpAffine(frame,camera,canvas,dst=target,flags=cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
+            if getattr(self,"recycle_canvas",False):
+                self.surfaces[0]=out
         if power > .08:
             if kind=="whip":
                 out = cv2.blur(out,(1+2*int(24*power),1))
@@ -141,7 +155,11 @@ class Camera:
             if self.mask is not None and age>0 and not jump:
                 alpha=cv2.addWeighted(alpha,.78,self.mask,.22,0)
         self.mask = alpha
-        if not .025 < alpha.mean() < .95:
+        if getattr(self,"measured_mask",None) is not alpha:
+            self.measured_mask=alpha
+            self.mask_fraction=alpha.mean()
+            self.mask_rows=np.flatnonzero((alpha>.55).sum(axis=1)>10)
+        if not .025 < self.mask_fraction < .95:
             self.misses += 1
             return
         self.mask_frames += 1
@@ -152,7 +170,7 @@ class Camera:
         scale=fit*(.96+.04*entry)
         width,height=max(1,round(title.shape[1]*scale)),max(1,round(title.shape[0]*scale))
         left = (W-width)//2
-        rows = np.flatnonzero((alpha>.55).sum(axis=1)>10)
+        rows = self.mask_rows
         if not age or jump or not hasattr(self,"hairline"):
             self.hairline = head
         if len(rows):
@@ -171,9 +189,14 @@ class Camera:
             self.title_shape=cv2.resize(title,(width,height),interpolation=cv2.INTER_LINEAR)
             self.shadow=cv2.GaussianBlur(self.title_shape,(0,0),6*ratio).astype("float32")/255
         shape=self.title_shape
-        if getattr(self,"matte_input",None) is not alpha:
+        # A 512-row mask scales exactly to half of an even-height canvas.
+        # Keep a bilinear guard band below the title. Fall back for other layouts.
+        h,w=frame.shape[:2]
+        half=h%2==0 and top+height<=h//2-((h+511)//512)
+        size=(w,h//2 if half else h)
+        if getattr(self,"matte_input",None) is not alpha or self.matte.shape[::-1]!=size:
             self.matte_input=alpha
-            self.matte=cv2.resize(alpha,frame.shape[1::-1],dst=getattr(self,"matte",None))
+            self.matte=cv2.resize(alpha[:256] if half else alpha,size,dst=getattr(self,"matte",None))
         matte = self.matte[top:top+height,left:left+width]
         bg = 1-np.clip((matte-.15)/.68,0,1)
         # When there is no headroom, omit an unreadable title. The full
@@ -299,6 +322,7 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                 person = ctx.enter_context(v.ImageSegmenter.create_from_model_path(str(CACHE/"person.tflite")))
         camera = Camera(mp,face,person,(h,w),style)
         camera.canvas=canvas
+        camera.recycle_canvas=not budget["low_memory"]
         camera.stabilizer=render_compute.Stabilizer() if decision.get("stabilize") else None
         benchmark=decision.get("benchmark-gpu") and encoder=="nvenc" and not preview
         camera.compute=fx.compute=render_compute.Compute(benchmark,canvas)
@@ -432,6 +456,7 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
         if dec.returncode or text.checked!=decision["render_frames"]:
             raise SystemExit("Video assembly failed. No new files exported.")
     return dict(pixel_samples=text.samples,resources=budget,coverage=text.coverage,gpu_operations=sorted(camera.compute.enabled),gpu_comparison=camera.compute.metrics,
+                gpu_status=camera.compute.status,
                 decoder="cuda" if "-hwaccel" in decode else "software",hidden_cards=getattr(fx,"hidden_cards",0),
                 resumed_frames=begin,segments=segments,tracking_stops=region.failures,frames=text.checked,unstable_captions=sorted(text.unstable),corrections=text.corrections(),layout_checks=text.checked,caption_positions=text.adjustments,
                 unplaced_frames=text.hidden,tracking_fallback_frames=tracking.missing,tracking_detections=tracking.detections,

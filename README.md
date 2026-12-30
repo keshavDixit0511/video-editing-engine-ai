@@ -6,9 +6,11 @@ Turn a talking-head recording into a vertical short with your own voice, timed c
 
 [One-click setup](#install-on-windows) · [Automatic updates](#automatic-updates) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Manual install](#manual-install) · [Command line](#other-engine-commands)
 
-## Reels Studio 2.2 release candidate
+## Reels Studio 2.2 RC2
 
-The Windows installer and automatic update channel deliver **Reels Studio 2.2 RC**. If you already have an **Updates** button, save your project and choose **Updates → Check now**. When the update is ready, restart Studio and check for **2.2 RC** in the window title. Your existing tools and models are reused.
+RC2 optimizes color grading, foreground masks, camera cropping and caption rendering. **Test GPU** compares CPU and GPU results including transfer time. Open the exported edit report to see `checks.gpu_status` and `checks.gpu_comparison`. [See the laptop benchmarks](ENGINE_REVIEW.md#laptop-performance-checks).
+
+The Windows installer and automatic update channel deliver **Reels Studio 2.2 RC2**. If you already have an **Updates** button, save your project and choose **Updates → Check now**. When the update is ready, restart Studio and check for **2.2 RC2** in the window title. Your existing tools and models are reused.
 
 - Use **Compare 3 paces** to generate alternatives. Equivalent edits can produce fewer than three choices.
 - Use **Template mode** before applying a saved layout. **Preserve** keeps manual transitions and zoom curves. **Merge** combines motion with existing keys and keeps caption positions. **Replace** resets transitions and zoom before applying the layout. Review the result before saving.
@@ -57,7 +59,7 @@ Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste 
 
 ## Automatic updates
 
-**Studio 2.2 RC** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
+**Studio 2.2 RC2** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
 
 **Already using the first Windows installer?** If there is no **Updates** button next to Reels Studio, finish your export, close Studio and run the [new Windows setup](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe) **once**. It adds the updater to your existing installation and reuses its tools, models and projects. Keep using the same desktop shortcut. New installations include the updater.
 

@@ -151,17 +151,31 @@ def read_tile(pipe,width=1080):
     return tile[y:y+h,x:x+w].copy()
 
 
-def draw(frame,tile,box,scale=1,opacity=1):
+def draw(frame,tile,box,scale=1,opacity=1,cache=None):
     x,y,r,b=[round(v*frame.shape[1]/1080) for v in box]
     w,h=max(1,round((r-x)*scale)),max(1,round((b-y)*scale))
-    if (w,h)!=(tile.shape[1],tile.shape[0]):
-        tile=cv2.resize(tile,(w,h),interpolation=cv2.INTER_AREA)
+    # One immutable tile per caption stream. Never key on a recycled object id.
+    steady=cache is not None and opacity==1 and w*h<=400000
+    hit=steady and cache.get("source") is tile and cache["size"]==(w,h)
+    if hit:
+        keep,ink=cache["layers"]
+    else:
+        source=tile
+        if (w,h)!=(tile.shape[1],tile.shape[0]):
+            tile=cv2.resize(tile,(w,h),interpolation=cv2.INTER_AREA)
+        alpha=tile[:,:,3].astype(np.float32)*(opacity/255)
+        keep=cv2.merge([1-alpha]*3)
+        ink=tile[:,:,:3]*np.float32(opacity)
+        if steady:
+            cache.update(source=source,size=(w,h),layers=(keep,ink))
     x+=(r-x-w)//2
     y+=(b-y-h)//2
     roi=frame[y:y+h,x:x+w]
     # The FFmpeg transparent black canvas supplies premultiplied BGRA.
-    alpha=tile[:,:,3:4].astype(np.float32)*(opacity/255)
-    roi[:]=np.minimum(255,roi*(1-alpha)+tile[:,:,:3]*np.float32(opacity))
+    result=cv2.multiply(roi,keep,dtype=cv2.CV_32F)
+    np.add(result,ink,out=result)
+    np.minimum(result,255,out=result)
+    roi[:]=result
 
 
 class Captions:
@@ -175,6 +189,8 @@ class Captions:
             proc=stack.enter_context(subprocess.Popen(cmd,cwd=work,stdout=subprocess.PIPE))
             self.pipe=proc.stdout
             stack.callback(self.pipe.close)
+        self.tile_cache={}
+        self.name_cache={}
         self.speaker=plan.get("lower_third")
         self.name=read_tile(self.pipe,self.width) if self.speaker else None
         self.name_center=None
@@ -280,7 +296,7 @@ class Captions:
                     dy=int((b-y)*(1-scale)) if motion=="lift" else 0
                     rect=(x+dx,y+dy,r,b)
                 opacity=min(1,.65+phase*.6,.68+(end-t)*.22) if motion in ("fade","lift","slide","focus") else 1
-                draw(frame,tile,rect,scale,opacity)
+                draw(frame,tile,rect,scale,opacity,self.tile_cache)
                 self.mark(f"Caption {group+1}",index)
                 blocked.append(rect)
             else:
@@ -292,7 +308,7 @@ class Captions:
             if box:
                 self.name_center=((box[0]+box[2])//2,(box[1]+box[3])//2)
                 alpha=min(1,(t-self.speaker["frame"]+1)/4,(self.speaker["end"]-t)/4)
-                draw(frame,self.name,box,opacity=alpha)
+                draw(frame,self.name,box,opacity=alpha,cache=self.name_cache)
                 self.mark("Speaker",index)
             else:
                 self.hidden+=1

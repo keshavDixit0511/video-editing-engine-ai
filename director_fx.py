@@ -172,6 +172,14 @@ class Effects:
             self.tables={delta:np.uint8(np.clip(base+delta,0,255)).reshape(256,1,3)
                          for delta in {0,*(d for _,d in self.light)}}
             self.table=self.tables[0]
+            # Prove shortcuts for every possible byte before processing frames.
+            ramp=np.repeat(indices.astype(np.uint8),3,axis=1).reshape(256,1,3)
+            self.grade_modes={}
+            for delta,table in self.tables.items():
+                shift=tuple(map(int,table[128,0].astype(int)-128))
+                uniform=np.array_equal(cv2.add(ramp,shift),table)
+                protected=cv2.addWeighted(ramp,.60,table,.40,0)
+                self.grade_modes[delta]=(shift if uniform else None,np.array_equal(protected,table))
         logo=ROOT/"Brand assets"/"logo.png"
         self.logo=cv2.imread(str(logo),cv2.IMREAD_UNCHANGED) if logo.exists() else None
         if self.logo is not None and self.logo.ndim==3:
@@ -252,10 +260,13 @@ class Effects:
             near=min(self.samples,key=lambda s:abs(s["t"]*30-source))
             self.hand_boxes=[(x*1080-90,y*1920-120,x*1080+90,y*1920+120) for x,y in near.get("hands",[])]
         if self.table is not None:
+            delta=0
             if self.light:
                 from bisect import bisect_right
                 k=bisect_right(self.light,source,key=lambda row:row[0])-1
-                self.table=self.tables[self.light[max(0,k)][1]]
+                delta=self.light[max(0,k)][1]
+                self.table=self.tables[delta]
+            shift,unchanged=self.grade_modes[delta]
             if self.grade_buffers is None:
                 # The encoder may still own the previous result. Alternate two
                 # output arrays and keep intermediate buffers private to grading.
@@ -264,19 +275,26 @@ class Effects:
                 self.skin_mask=np.empty(frame.shape[:2],np.uint8)
             self.grade_buffers.reverse()
             compute=getattr(self,"compute",None)
-            if compute and "grade" in compute.enabled:
+            if shift is not None:
+                toned=cv2.add(frame,shift,dst=self.grade_buffers[0])
+            elif compute and "grade" in compute.enabled:
                 toned=compute.run("grade",cv2.LUT,frame,self.table,dst=self.grade_buffers[0])
             else:
                 toned=cv2.LUT(frame,self.table,dst=self.grade_buffers[0])
             # Partial protection on skin-like chroma, independent of luminance.
-            small=cv2.resize(frame,(135,240))
-            skin=cv2.inRange(cv2.cvtColor(small,cv2.COLOR_BGR2YCrCb),(0,131,77),(255,177,133))
-            cv2.resize(skin,frame.shape[1::-1],dst=self.skin_mask,interpolation=cv2.INTER_NEAREST)
-            if compute and "blend" in compute.enabled:
-                compute.run("blend",cv2.addWeighted,frame,.60,toned,.40,0,dst=self.grade_mix)
-            else:
-                cv2.addWeighted(frame,.60,toned,.40,0,dst=self.grade_mix)
-            cv2.copyTo(self.grade_mix,self.skin_mask,toned)
+            if not unchanged:
+                small=cv2.resize(frame,(135,240))
+                skin=cv2.inRange(cv2.cvtColor(small,cv2.COLOR_BGR2YCrCb),(0,131,77),(255,177,133))
+                count=cv2.countNonZero(skin)
+                if count:
+                    target=toned if count==skin.size else self.grade_mix
+                    if compute and "blend" in compute.enabled:
+                        compute.run("blend",cv2.addWeighted,frame,.60,toned,.40,0,dst=target)
+                    else:
+                        cv2.addWeighted(frame,.60,toned,.40,0,dst=target)
+                    if target is not toned:
+                        cv2.resize(skin,frame.shape[1::-1],dst=self.skin_mask,interpolation=cv2.INTER_NEAREST)
+                        cv2.copyTo(target,self.skin_mask,toned)
             frame=toned
         shot=next((s for s in self.plan["cutaways"] if s["frame"]<=i<s["end"]),None)
         if shot:

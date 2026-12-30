@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Reels Studio Setup")]
 [assembly: AssemblyProduct("Reels Studio")]
 [assembly: AssemblyDescription("Per-user Windows x64 installation for Reels Studio")]
-[assembly: AssemblyVersion("2.2.0.0")]
-[assembly: AssemblyInformationalVersion("2.2.0-rc.1")]
+[assembly: AssemblyVersion("2.2.0.1")]
+[assembly: AssemblyInformationalVersion("2.2.0-rc.2")]
 
 internal sealed class Setup : Form
 {
