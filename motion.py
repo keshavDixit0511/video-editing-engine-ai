@@ -7,7 +7,7 @@ DIRECTIONS={"left":(-1,0),"right":(1,0),"up":(0,-1),"down":(0,1)}
 REVEALS=("type-window","iris","diamond","blinds","diagonal","curtain","cross","circle-out","split",
          "checker","dissolve","shutter","bands","sweep","wave")
 EFFECTS=("dip","wash","amber","cyan","mono","pixel","split-rgb","blur-x","blur-y",
-         "punch","spin","tilt","shake","pull")
+         "light-leak","film-grain","focus-pull","punch","spin","tilt","shake","pull")
 KINDS=CLASSIC+tuple(DIRECTIONS)+REVEALS+EFFECTS
 
 
@@ -57,7 +57,9 @@ class Transition:
                 self.key=event
             if not 0<=age<span or self.key is not event:
                 return frame
-            u=ease((age+.25)/span)
+            phase=min(1,(age+.25)/span)
+            curve=event.get("curve")
+            u=phase**2 if curve=="accelerate" else 1-(1-phase)**2 if curve=="brake" else ease(phase)
             old=self.previous
             if kind=="dissolve":
                 return cv2.addWeighted(frame,u,old,1-u,0)
@@ -90,6 +92,18 @@ class Transition:
         k=ease(1-abs(age)*2/span)*strength
         if not k:
             return frame
+        if kind=="film-grain":
+            noise=np.random.default_rng(round(t*1000)).normal(0,11*k,(h,w)).astype(np.int16)
+            return cv2.add(frame,cv2.merge([noise]*3),dtype=cv2.CV_8U)
+        if kind in ("light-leak","focus-pull"):
+            y,x=np.mgrid[0:1:160j,0:1:90j].astype(np.float32)
+            if kind=="light-leak":
+                glow=np.exp(-((x-.5-age/span)**2*12+y*y*2))*k
+                leak=cv2.resize(np.uint8(glow[:,:,None]*[38,126,212]),(w,h))
+                return cv2.add(frame,leak)
+            amount=cv2.resize(np.clip(((x-.5)**2+(y-.36)**2-.02)*5*k,0,1),(w,h))
+            soft=cv2.GaussianBlur(frame,(0,0),max(1,w/190))
+            return cv2.blendLinear(frame,soft,1-amount,amount)
         colors={"dip":(0,0,0),"wash":(255,255,255),"amber":(80,158,255),"cyan":(240,210,75)}
         if kind in colors:
             return cv2.addWeighted(frame,1-k,np.full_like(frame,colors[kind]),k,0)

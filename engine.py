@@ -222,15 +222,22 @@ def main():
             from render_resume import remember_picture
             remember_picture(ROOT,label)
         if args.task=="edit" and not args.plan_only and not args.preview and not args.no_archive:
+            report_path=out/(label+".edit.json")
+            status="failed"
             from reference_library import save_final
             try:
                 saved=save_final(args,out/(label+".mp4"),out/(label+".edit.json"),ROOT/"style reference")
+                status="saved" if saved else "pending review"
                 if saved:
                     print("Saved reference and style template:",saved)
                 else:
                     print("Export kept out of Auto Mix. Review the export checks before using it as a reference.")
             except (OSError,ValueError,KeyError,IndexError) as issue:
-                raise SystemExit(f"MP4 exported to {out}. Reference copy failed: {issue}")
+                print(f"MP4 exported to {out}. Reference copy failed: {issue}")
+            from studio_update import store
+            report=json.loads(report_path.read_text("utf8"))
+            report["archive_status"]=status
+            store(report_path,report)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -155,7 +156,13 @@ class GitHub:
         return json.loads(self.read(API + suffix, 6 * 1024 * 1024))
 
     def latest(self, current):
-        head = self.api("/commits/main")
+        branch="stable" if getattr(self,"stable_only",False) else "main"
+        try:
+            head = self.api("/commits/"+branch)
+        except urllib.error.HTTPError as error:
+            if branch=="stable" and error.code in (404,422):
+                raise UpdateError("Waiting for the first stable release. Your current build remains installed.") from error
+            raise
         revision = identifier(head["sha"])
         if revision == current:
             return None
@@ -163,6 +170,8 @@ class GitHub:
             raise UpdateError("The GitHub repository identity has changed.")
         base = identifier(current or BASE)
         comparison = self.api("/compare/" + base + "..." + revision + "?per_page=1")
+        if branch=="stable" and comparison["status"]=="behind":
+            return None
         if comparison["status"] != "ahead" or comparison["merge_base_commit"]["sha"] != base:
             raise UpdateError("This revision is not a forward update. The current version was kept.")
         tree = identifier(head["commit"]["tree"]["sha"])
@@ -210,6 +219,7 @@ class Updater:
         self.state = self.folder / "installed.json"
         self.pending = self.folder / "pending.json"
         self.journal = self.folder / "transaction.json"
+        self.stable = self.folder / "stable-only"
         self.paused = self.folder / "paused"
         self.failed = self.folder / "failed.json"
         self.rollback = self.folder / "previous.json"
@@ -254,11 +264,21 @@ class Updater:
     def changes(before, after):
         return sorted(n for n in set(before) | set(after) if before.get(n) != after.get(n))
 
+    def select_channel(self,stable):
+        if self.pending.exists() or self.journal.exists():
+            raise UpdateError("Finish or cancel the pending update before switching channels.")
+        if stable:
+            self.stable.touch()
+        else:
+            self.stable.unlink(missing_ok=True)
+
     def check(self, remote=None, automatic=False):
         """Read only public GitHub metadata and changed blobs, never upload local files."""
         if self.pending.exists():
             return "An update is ready. Restart Studio to apply it."
-        remote = remote or GitHub()
+        if remote is None:
+            remote=GitHub()
+            remote.stable_only=self.stable.exists()
         current = self.info()
         latest = remote.latest(current["revision"])
         if latest is None:

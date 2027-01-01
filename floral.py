@@ -185,7 +185,14 @@ class Exposure:
         size=(w,h)
         uncertain=eyes is None
         if uncertain:
-            eyes=np.float32([[.39,.35],[.61,.35]])
+            cx,cy=.5,.35
+            if matte is not None:
+                yy,xx=np.where(matte>.6)
+                if len(xx)>.03*matte.size:
+                    head=yy<=np.percentile(yy,20)
+                    cx=float(np.clip(np.median(xx[head])/matte.shape[1],.2,.8))
+                    cy=float(np.clip(np.median(yy[head])/matte.shape[0]+.045,.15,.55))
+            eyes=np.float32([[cx-.11,cy],[cx+.11,cy]])
         cx,cy=eyes.mean(axis=0)*[540,960]
         # Fixed scratch resolution keeps working memory bounded at 4K.
         exposure=self.exposure
@@ -232,6 +239,10 @@ class Exposure:
             self.base_sample=cv2.resize(base,(90,160),interpolation=cv2.INTER_AREA)
         layer=cv2.resize(cv2.convertScaleAbs(exposure),size)
         # Screen in byte space, preserving the full-resolution camera detail.
-        out=cv2.bitwise_not(cv2.multiply(cv2.bitwise_not(base),cv2.bitwise_not(layer),scale=1/255))
+        # These are private buffers. Reuse both to avoid three extra 4K surfaces.
+        cv2.bitwise_not(base,dst=base)
+        cv2.bitwise_not(layer,dst=layer)
+        cv2.multiply(base,layer,dst=base,scale=1/255)
+        out=cv2.bitwise_not(base,dst=base)
         glow=cv2.GaussianBlur(cv2.resize(out,(180,320)),(0,0),2.3)
         return cv2.addWeighted(out,.92,cv2.resize(glow,size),.115,-4)

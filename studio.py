@@ -31,6 +31,13 @@ MINT="#76dfcd"
 PEACH="#ffbf93"
 
 
+def export_message(data):
+    return {"saved":"Exported. Reel and template saved in Studio edits.",
+            "pending review":"Exported. Review flags first, then use Save favorite to approve for Auto Mix.",
+            "failed":"Exported. Reference copy failed. Check the export log."}.get(
+                data.get("archive_status"),"Exported without a reference copy.")
+
+
 class UpdatePanel:
     """Keep network activity off Tk's event loop and leave render progress alone."""
     def __init__(self, studio, bar):
@@ -140,6 +147,19 @@ class UpdatePanel:
         tk.Checkbutton(pop,text="Automatically download updates from GitHub",variable=self.auto,
             command=self.toggle,bg=BG,fg=TEXT,selectcolor=PANEL,activebackground=BG,
             activeforeground=ACCENT).pack(anchor="w",padx=16,pady=(8,2))
+        stable=tk.BooleanVar(value=self.updater.stable.exists())
+        def channel():
+            try:
+                if self.checking:
+                    raise updates.UpdateError("Wait for the current check to finish.")
+                self.updater.select_channel(stable.get())
+                self.summary.set("Stable only. Updates wait for a published stable build." if stable.get() else "Preview updates from main enabled.")
+            except (OSError,updates.UpdateError) as error:
+                stable.set(self.updater.stable.exists())
+                self.summary.set(str(error))
+        tk.Checkbutton(pop,text="Stable releases only (wait for the stable branch)",variable=stable,
+            command=channel,bg=BG,fg=TEXT,selectcolor=PANEL,activebackground=BG,
+            activeforeground=ACCENT).pack(anchor="w",padx=16)
         tk.Label(pop,text="Checks run when Studio opens and every four hours. Downloads apply at the next launch. Your videos stay on this PC.",
             bg=BG,fg=MUTED,wraplength=470,justify="left").pack(anchor="w",padx=20,pady=(0,14))
         row=self.studio.panel(pop)
@@ -164,7 +184,7 @@ class Studio:
         self.win=win
         for folder in ("raw videos","style reference","export","B-roll","Music","Sound effects","Brand assets"):
             (ROOT/folder).mkdir(exist_ok=True)
-        win.title("Reels Studio 3.1 Preview   /   Auto Mix")
+        win.title("Reels Studio 3.2 Preview   /   Auto Mix")
         win.configure(bg=BG)
         win.geometry(f"{min(1170,win.winfo_screenwidth()-50)}x{min(800,win.winfo_screenheight()-96)}")
         win.minsize(900,615)
@@ -1007,6 +1027,8 @@ class Studio:
         box.tag_configure("reason",foreground=TEXT,spacing3=4)
         box.tag_configure("note",foreground=MUTED,spacing1=9)
         box.insert("end",style.get("mode","Auto Mix")+"\n","role")
+        if style.get("flower_skip"):
+            box.insert("end",style["flower_skip"]+"\n","note")
         if style.get("look_reason"):
             box.insert("end",style["look"].title()+"   /   "+style["look_reason"]+"\n","note")
         if self.data["timeline"].get("flowers"):
@@ -1018,6 +1040,10 @@ class Studio:
             box.insert("end",f"Frame Blueprint   /   {bp['frames']} frames, {bp['active']:.2f}s active, {len(bp['cues'])} changes\n","role")
             for e in render_clock.visible_events(self.data["timeline"]):
                 if "reference_time" in e:
+                    if e.get("motion_source"):
+                        strength=e.get("confidence")
+                        evidence=f" / evidence {strength:.0%}" if strength is not None else ""
+                        box.insert("end",e["motion_source"]+evidence+"\n","note")
                     box.insert("end",f"{e['reference_time']:.2f}s to {render_clock.shifted(self.data['timeline'],e['frame'])/30:.2f}s   {e['kind']}   /   {e['reason']}\n","reason")
         for role,c in choices.items():
             fit=f"{c['fit']:.2f}" if "fit" in c else "unavailable"
@@ -1027,7 +1053,7 @@ class Studio:
             a=render_clock.shifted(self.data["timeline"],part["frame"])/30
             box.insert("end",f"{a:.1f}s   {part['name']}   /   {part['reference']}\n","role")
             box.insert("end",f"{part['why']} · target {part['shot']:.2f}s per shot · {part['transition']}\n","reason")
-        box.insert("end","Pacing and captions use different clips. Later choices favor a consistent mix. A clip can serve several roles.","note")
+        box.insert("end","A clip can serve several roles. Evidence measures frame changes, not visual quality.","note")
         if not self.data.get("recipe",{}).get("music"):
             box.insert("end"," No music track was used in this plan.","note")
         box.configure(state="disabled")
@@ -1099,7 +1125,7 @@ class Studio:
     def like(self):
         if self.report:
             checks=self.data.get("checks",{})
-            if checks.get("review_digest") and self.video and self.video.is_file():
+            if checks.get("review_digest") and self.data.get("archive_status")!="saved" and self.video and self.video.is_file():
                 if messagebox.askyesno("Reviewed export","Have you reviewed the flagged export and want to add it to Auto Mix?"):
                     import reference_library as library
                     try:
@@ -1110,6 +1136,10 @@ class Studio:
                     if not saved:
                         messagebox.showerror("Save reference","The video no longer matches the checked export. Export again.")
                         return
+                    persisted=updates.load(self.report)
+                    persisted["archive_status"]="saved"
+                    updates.store(self.report,persisted)
+                    self.data["archive_status"]="saved"
             favorite(self.report)
             self.status.configure(text="Style saved locally. Select learned pace for future edits.")
 
@@ -1358,7 +1388,7 @@ class Studio:
                             if len(self.preview_cache)>8:
                                 self.preview_cache.pop(next(iter(self.preview_cache)))
                     if self.data.get("checks",{}).get("video",[0])[0]>=720:
-                        self.status.configure(text="Exported. Your reel and template are also in style reference / Studio edits.")
+                        self.status.configure(text=export_message(self.data))
                     else:
                         self.status.configure(text=f"Saved {msg[1].name}   /   Check the review rows before sharing.")
                 else:

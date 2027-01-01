@@ -75,7 +75,9 @@ def layout(parts,font,size):
             left,right=measure(parts[:j]),measure(parts[j:])
             pair=parts[j-1][-1:].isdigit() and parts[j].lower().strip(".,!?।") in {"%","kg","km","fps","ms","seconds","लाख","करोड़","प्रतिशत"}
             dangling=parts[j-1].lower() in {"a","an","the","of","and","to","for","और","का","के"}
-            cost=max(left,right)+.12*abs(left-right)+1.5*pair+.45*dangling
+            # Prefer a balanced bilingual break and keep Hindi postpositions with their noun.
+            link=parts[j].casefold() in {"mein","ki","ke","ka","se","par","\u0915\u093e","\u0915\u0940","\u0915\u0947","\u0938\u0947","\u092e\u0947\u0902"}
+            cost=max(left,right)+.12*abs(left-right)+1.5*pair+.45*dangling+.65*link
             choices.append((cost,max(left,right),j))
         _,longest,split=min(choices)
     size=min(size,int(806/max(.01,longest)))
@@ -163,7 +165,8 @@ def captions(work,groups,profile,duration,lines_plan=None,speaker=None,plan=None
             subs.append(srt_cue(len(subs)+1, begin/FPS, finish/FPS, phrase))
         parts=[safe(w["word"].strip()) for w in group]
         if look=="impact":
-            parts=[s.upper() for s in parts]
+            # Expanding an acronym inside mixed Devanagari text can change line breaks.
+            parts=[s.upper() if s.isascii() else s for s in parts]
         face="Nirmala UI" if any("\u0900"<=c<="\u097f" for c in phrase) else font
         size,split,w=layout(parts,face,profile["font"]+8*setting.get("emphasis",False))
         h=size*(2 if split else 1)

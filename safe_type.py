@@ -221,6 +221,7 @@ class Captions:
         self.checked=0
         self.coverage={}
         self.look=style["look"]
+        self.lines=plan.get("captions",[])
         self.motion=style.get("caption_motion","auto")
         self.reference_motion={i:c["reference_motion"] for i,c in enumerate(plan.get("captions",[]))
                                if "reference_motion" in c and plan.get("auto_caption_motion")}
@@ -249,6 +250,7 @@ class Captions:
     def paint(self,frame,t,faces,hands,occupied,index):
         self.checked+=1
         blocked=faces+occupied
+        # Prefer a steady hand-safe lane. Fall back to soft hand avoidance in crowded shots.
         while self.index+1<len(self.tiles) and index>=self.ranges[self.index+1][0]:
             self.index+=1
             self.tile=read_tile(self.pipe,self.width)
@@ -263,9 +265,11 @@ class Captions:
             info["w"]=max(w,info["w"])
             info["h"]=max(h,info["h"])
             # Quantize outwards so a proposed stable position is conservative.
-            for l,top,r,b in blocked:
+            for l,top,r,b in [*blocked,*hands]:
                 info["blocks"].add((l//32*32,top//32*32,(r+31)//32*32,(b+31)//32*32))
-            rect=place(w,h,target,blocked,hands,self.coords,self.platform)
+            rect=place(w,h,target,[*blocked,*hands],(),self.coords,self.platform)
+            if not rect and hands:
+                rect=place(w,h,target,blocked,hands,self.coords,self.platform)
             if rect:
                 x,y,r,b=rect
                 center=((x+r)//2,(y+b)//2)
@@ -275,7 +279,9 @@ class Captions:
                     self.adjustments.append(dict(frame=index,caption=group,box=list(rect)))
                 self.coords=center
                 t=max(start,min(t,end))
-                phase=min(1,(t-start+1)/5)
+                line=self.lines[group] if group<len(self.lines) else {}
+                span=line.get("entrance_ticks",5) if group in self.reference_motion else 5
+                phase=min(1,(t-start+1)/max(1,span))
                 motion=self.motion if self.motion!="auto" else {"impact":"pop","editorial":"fade"}.get(self.look,"steady")
                 motion=self.reference_motion.get(group,motion)
                 ease=(1-phase)**2
@@ -297,8 +303,18 @@ class Captions:
                     # Keep the animated entrance inside the checked rectangle.
                     dx=int((r-x)*(1-scale)) if motion=="slide" else 0
                     dy=int((b-y)*(1-scale)) if motion=="lift" else 0
-                    rect=(x+dx,y+dy,r,b)
+                    rect=(x,y+dy,r-dx,b) if line.get("slide_sign")==1 else (x+dx,y+dy,r,b)
                 opacity=min(1,.65+phase*.6,.68+(end-t)*.22) if motion in ("fade","lift","slide","focus") else 1
+                # A dark backing stays fixed for the whole phrase once needed.
+                if self.look!="editorial":
+                    ratio=frame.shape[1]/1080
+                    area=frame[round(y*ratio):round(b*ratio),round(x*ratio):round(r*ratio)]
+                    if not info.get("backing") and area.size:
+                        sample=cv2.cvtColor(area[::6,::6],cv2.COLOR_BGR2GRAY)
+                        info["backing"]=bool(sample.mean()>182 or sample.std()>76)
+                    if info.get("backing") and area.size:
+                        cv2.convertScaleAbs(area,dst=area,alpha=.54)
+                        self.mark("Caption contrast",index)
                 draw(frame,tile,rect,scale,opacity,self.tile_cache)
                 self.mark(f"Caption {group+1}",index)
                 blocked.append(rect)

@@ -10,7 +10,7 @@ from short_sound import accents, sample
 from short_timeline import FPS
 from studio_update import atomic
 
-VERSION = 3
+VERSION = 4
 LIMIT = 180
 
 
@@ -142,7 +142,11 @@ def summarize(rows,duration,beats):
             kind = 'up' if drift['dy']<0 else 'down'
         else:
             kind = 'rack' if b>a+1 else 'match'
-        cues.append(dict(t=r['t'],kind=kind,duration=max(5,min(14,round((active[b]['t']-active[a]['t'])*FPS)+4)),
+        # Locate the peak within the change to estimate acceleration and braking.
+        peak=(i-a)/max(1,b-a)
+        curve="accelerate" if peak>.67 else "brake" if b>a and peak<.33 else "smooth"
+        evidence=min(1,r["delta"]/max(1,threshold*2))
+        cues.append(dict(curve=curve,confidence=round(evidence,3),t=r['t'],kind=kind,duration=max(5,min(14,round((active[b]['t']-active[a]['t'])*FPS)+4)),
                          beat=any(abs(v/FPS-r['t'])<.11 for v in beats)))
     keys = []
     for r in active:
@@ -224,7 +228,7 @@ def map_events(plan,data,observations,allow_text):
                 continue
             events.pop()
         events.append(dict(frame=t,kind=kind,reason=reason,reference_time=cue['t'],
-                           duration=cue['duration']))
+                           duration=cue['duration'],curve=cue.get('curve','smooth'),confidence=cue.get('confidence')))
     for current,nxt in zip(events,events[1:]):
         current['duration'] = min(current['duration'],(nxt['frame']-current['frame'])//2)
     return events
@@ -240,11 +244,22 @@ def apply(plan,style,observations,allow_text):
     fixed=[e for e in plan.get('events',[]) if e.get('locked') or e.get('reason') in ('manual','saved reference')]
     events=[e for e in events if all(abs(e['frame']-f['frame'])>=18 for f in fixed)]
     motion=data.get('Motion',data)
-    if motion is not data and motion['cues']:
-        for e in events:
-            cue=min(motion['cues'],key=lambda c:abs(c['t']/motion['active']-e['reference_time']/data['active']))
-            if cue['kind'] not in ('match','type-window') and e['kind']!='type-window':
-                e.update(kind=cue['kind'],motion_time=cue['t'])
+    donors={src["reference"]:data.get(role,data) for role,src in style.get("sources",{}).items()
+            if role in ("Pacing","Motion","Captions")}
+    for e in events:
+        section=next((s for s in style.get("sections",[]) if s["frame"]<=e["frame"]<s["end"]),{})
+        name=section.get("reference")
+        donor=donors.get(name,motion)
+        e["motion_source"]=style.get("sources",{}).get("Pacing",{}).get("reference")
+        if donor is data or not donor["cues"] or e["kind"]=="type-window":
+            continue
+        phase=e["reference_time"]/data["active"]
+        cue=min(donor["cues"],key=lambda c:abs(c["t"]/donor["active"]-phase))
+        if abs(cue["t"]/donor["active"]-phase)>.12 or cue["kind"] in ("match","type-window"):
+            continue
+        e.update(kind=cue["kind"],motion_time=cue["t"],curve=cue.get("curve","smooth"),
+                 confidence=cue.get("confidence"),motion_source=name if name in donors else style.get("sources",{}).get("Motion",{}).get("reference","Saved motion"),
+                 duration=min(e["duration"],cue["duration"]))
     plan['events']=sorted(fixed+events,key=lambda e:e['frame'])
     data=data.get('Captions',data)
     total = plan['frames']
@@ -258,7 +273,9 @@ def apply(plan,style,observations,allow_text):
             def center(group):
                 return {k:float(np.median([s[k] for s in group])) for k in ('x','y','height')}
             first,last = center(shapes[:n]),center(shapes[-n:])
+            caption["entrance_ticks"]=max(3,min(10,round(len(shapes)*1.6)))
             if abs(last['x']-first['x'])>.11:
+                caption['slide_sign']=1 if last['x']>first['x'] else -1
                 caption['reference_motion']='slide'
             elif last['height']>first['height']*1.16:
                 caption['reference_motion']='pop'
@@ -269,7 +286,8 @@ def apply(plan,style,observations,allow_text):
         local = [r for r in keys if abs(r['t']-at)<.36 and r['ink']]
         if len(local)<2:
             continue
-        ink = min(local,key=lambda r:abs(r['t']-at))['ink']
+        ink=dict(min(local,key=lambda r:abs(r['t']-at))['ink'])
+        ink['rgb']=np.median([r['ink']['rgb'] for r in local],axis=0).round().astype(int).tolist()
         title['design'] = dict(rgb=ink['rgb'],height=min(410,max(190,round(ink['height']*900))),
                                x=max(.39,min(.61,ink['x'])),y=max(.16,min(.33,ink['y'])),
                                drift=max(-1,min(1,sum(r['dx'] for r in local)*12)))

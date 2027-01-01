@@ -141,7 +141,7 @@ def candidates(paths,take,cache=None,*,frame_paths=None):
             if original:
                 profile=original["measurements"][0]
             else:
-                saved=cache/(identity+".v5.json")
+                saved=cache/(identity+".v6.json")
                 if saved.exists():
                     profile=json.loads(saved.read_text(encoding="utf8"))
                 else:
@@ -168,7 +168,7 @@ def candidates(paths,take,cache=None,*,frame_paths=None):
     return items
 
 
-def select(items,words,seconds,observations,*,frame_paths=None):
+def select(items,words,seconds,observations,*,frame_paths=None,allow_flowers=True):
     """Score each role against this take, and avoid one previous edit crowding out all originals."""
     speed=len(words)/max(1,seconds) if words else 2.4
     target=max(1.25,min(4.1,6.3/max(speed,1)))
@@ -195,40 +195,41 @@ def select(items,words,seconds,observations,*,frame_paths=None):
                   +.25*bool(p.get("accent"))+sample_bonus,
           "Sound":.5/(1+abs(p.get("onset_rate",0)-speed*.7))+.2*p.get("cut_on_sound",0)
                   +.25*bool(p.get("onset_rate"))+sample_bonus})
-    # Start with cut rhythm. Use the strongest different caption source.
-    # Add more clips only when the fit improves enough to justify changing the look.
     assignments={}
     selected=set()
-    originals=[i for i,x in enumerate(items) if not x[2]]
+    originals={i for i,x in enumerate(items) if not x[2]}
     result={}
     scans={}
+    labels=Counter(p["reference"].casefold() for p,_,_ in items)
+    for index,(p,_,_) in enumerate(items):
+        if labels[p["reference"].casefold()]>1:
+            p["reference"]+=f" (clip {index+1})"
     for role,fields in ROLES.items():
         pool=list(range(len(items)))
-        if frame_paths is not None and role in ("Motion","Pacing","Captions"):
+        if len(originals)>=2 and selected-originals:
+            pool=[i for i in pool if i in originals or i in selected]
+        if role in ("Motion","Pacing","Captions"):
             pool=[i for i in pool if not items[i][0].get("floral")] or pool
-        if role=="Captions" and len(pool)>1:
-            alternatives=[i for i in pool if i not in selected]
-            if frame_paths is None or any(items[i][0].get("caption_samples",0)>=3 for i in alternatives):
-                pool=alternatives
-            if originals and not selected.intersection(originals):
-                pool=[i for i in pool if i in originals] or pool
-        if len(originals)>=2 and any(items[i][2] for i in selected):
-            pool=[i for i in pool if not items[i][2] or i in selected]
-        def score(i,role=role):
+        def penalty(i):
             p=items[i][0]
-            cost=0
             if role=="Motion":
-                cost=min(.24,p.get("acceleration",0)*.7+abs(p["shot"]-result["shot"])*.035)
-            elif role=="Captions":
-                cost=max(0,p.get("text_occupancy",0)-.8)*.4
-            elif role=="Color":
-                cost=max(0,p.get("brightness_range",0)-85)/600
-            return scores[i][role]+(.075 if i in selected else 0)-cost
-        i=max(pool,key=score)
+                return min(.24,p.get("acceleration",0)*.7+abs(p["shot"]-result["shot"])*.035)
+            if role=="Captions":
+                return max(0,p.get("text_occupancy",0)-.8)*.4
+            if role=="Color":
+                return max(0,p.get("brightness_range",0)-85)/600
+            return 0
+        fit={i:scores[i][role]-penalty(i) for i in pool}
+        best=max(fit.values())
+        # Only break a close caption tie in favour of a complementary source.
+        ties=[i for i in pool if best-fit[i]<=.025 and i not in selected and items[i][0]["caption_samples"]>=3]
+        i=max(ties if role=="Captions" and ties else pool,key=lambda n:(fit[n],n in selected))
         reused=i in selected
         selected.add(i)
         p,s,_=items[i]
         rank=1+sum(other[role]>scores[i][role] for other in scores)
+        if role=="Pacing":
+            pacing_index=i
         if frame_paths is not None and role in ("Motion","Pacing","Captions"):
             import blueprint
             try:
@@ -236,7 +237,7 @@ def select(items,words,seconds,observations,*,frame_paths=None):
                     scans[i]=blueprint.extract(frame_paths[id(p)])
                 if role=="Pacing":
                     result["blueprint"]=deepcopy(scans[i])
-                elif assignments["Pacing"]["reference"]!=p["reference"]:
+                elif i!=pacing_index:
                     result["blueprint"][role]=scans[i]
             except (ValueError,OSError,blueprint.cv2.error) as error:
                 raise SystemExit(f"Frame Blueprint analysis failed: {error}") from error
@@ -265,15 +266,18 @@ def select(items,words,seconds,observations,*,frame_paths=None):
         else:
             why=(f"{p.get('onset_rate',0):.1f} sound accents/s vs a {speed*.7:.1f} target. "
                  "This guides automatic music selection. Reference audio is never copied.")
-        if reused and rank>1:
-            why+=" A source already in the mix received a consistency bonus."
-        penalty=scores[i][role]+.075-score(i)
+        if role=="Captions" and ties and fit[i]<best:
+            why+=" A different clip scored within 0.025 of the best eligible fit."
+        if len(pool)<len(items):
+            why+=" Floral and saved-edit eligibility limited this role."
+        why+=f" Compared {len(pool)} eligible clips. Adjusted fit {fit[i]:.2f}."
+        cost=penalty(i)
         if role=="Motion":
             result["transition_frames"]=round(max(3,min(14,30*p.get("transition_window",.27))))
             why+=f" Estimated transition window {result['transition_frames']} timeline ticks."
         if role=="Captions" and "text_occupancy" in p:
             why+=f" Text visible in {p['text_occupancy']:.0%} of samples. Size ratio {p['text_hierarchy']:.1f}."
-        assignments[role]=dict(compatibility_penalty=round(max(0,penalty),3),reference=p["reference"],fit=round(scores[i][role],3),
+        assignments[role]=dict(compatibility_penalty=round(cost,3),reference=p["reference"],fit=round(scores[i][role],3),
                                rank=rank,reused=reused,why=why)
         result.update({k:s[k] for k in fields})
         if role=="Captions":
@@ -287,11 +291,13 @@ def select(items,words,seconds,observations,*,frame_paths=None):
             result["grade_name"]=s["grade_name"]
         if role in ("Color","Sound"):
             result[role.lower()+"_reference"]=p
-    if frame_paths is not None:
-        petals=[i for i,(p,_,_) in enumerate(items) if p.get("floral")]
+    if frame_paths is not None and allow_flowers:
+        petals=[i for i,(p,_,_) in enumerate(items) if p.get("floral") and (i in originals or i in selected or len(originals)<2 or not selected-originals)]
         if petals:
             selected.add(max(petals,key=lambda i:items[i][0]["floral"].get("petals",0)))
     result["measurements"]=[items[i][0] for i in sorted(selected)]
+    if not allow_flowers:
+        result["measurements"]=[{k:v for k,v in p.items() if k!="floral"} for p in result["measurements"]]
     result["sources"]=assignments
     result["reference_count"]=len(items)
     result["speech_words_per_second"]=round(speed,2)

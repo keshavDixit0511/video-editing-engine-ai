@@ -139,7 +139,9 @@ def sample(path):
         if len(hsv) < 45:
             continue
         hue = Counter((hsv[:,0]//6).tolist()).most_common(1)[0][0]*6+3
-        accent = cv2.cvtColor(np.uint8([[[hue,186,255]]]),cv2.COLOR_HSV2RGB)[0,0].tolist()
+        cluster=hsv[abs(hsv[:,0].astype(int)-hue)<=3]
+        sat,value=np.median(cluster[:,1:],axis=0).round().astype(int)
+        accent = cv2.cvtColor(np.uint8([[[hue,sat,value]]]),cv2.COLOR_HSV2RGB)[0,0].tolist()
         break
     # Measure vertical travel of the detected text band between samples.
     drift=float(np.median(np.abs(np.diff([float(t[0]) for t in bands])))) if len(bands)>=4 else 0

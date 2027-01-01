@@ -162,7 +162,8 @@ class Camera:
 
     def layer(self, frame, title, age, head, length=40, jump=False, design=None):
         # Smooth a low-resolution confidence map, then apply it only under the title.
-        thumb = cv2.resize(frame,(288,512),interpolation=cv2.INTER_AREA)
+        shared=getattr(self,"foreground",None)
+        thumb=shared[0] if shared is not None else cv2.resize(frame,(288,512),interpolation=cv2.INTER_AREA)
         # At high output rates repeated source frames can share a foreground mask.
         if (not jump and age>0 and self.mask is not None and hasattr(self,"mask_input")
                 and cv2.norm(thumb,self.mask_input,cv2.NORM_INF)==0):
@@ -170,8 +171,11 @@ class Camera:
         else:
             previous=getattr(self,"mask_input",None)
             self.mask_input=thumb
-            result=self.person.segment(picture(self.mp,thumb))
-            alpha=result.confidence_masks[0].numpy_view().reshape(512,288).copy()
+            if shared is not None:
+                alpha=shared[1]
+            else:
+                result=self.person.segment(picture(self.mp,thumb))
+                alpha=result.confidence_masks[0].numpy_view().reshape(512,288).copy()
             if self.mask is not None and age>0 and not jump:
                 if design and previous is not None:
                     from blueprint import smooth_mask
@@ -236,7 +240,9 @@ class Camera:
             self.shadow=cv2.GaussianBlur(self.title_shape,(0,0),6*ratio).astype("float32")/255
         shape=self.title_shape
         matte = self.matte[top:top+height,left:left+width]
-        bg = 1-np.clip((matte-.15)/.68,0,1)
+        # Protect fine hair around the silhouette with a soft outer edge.
+        edge=cv2.dilate(matte,np.ones((3,3),np.uint8))
+        bg=1-np.clip((cv2.addWeighted(matte,.65,edge,.35,0)-.12)/.71,0,1)
         visible=(bg*shape).sum()/max(1,shape.sum())
         if not age or jump or not hasattr(self,"hide"):
             self.hide=visible<.66
@@ -454,8 +460,13 @@ def frames(work, source, start, dims, titles, style, decision,fx,encoder,preview
                     matte=None
                     if person:
                         small=cv2.resize(frame,(288,512),interpolation=cv2.INTER_AREA)
-                        result=person.segment(picture(mp,small))
-                        matte=result.confidence_masks[0].numpy_view().reshape(512,288)
+                        cached=getattr(camera,"foreground",None)
+                        if not jump and cached is not None and np.array_equal(small,cached[0]):
+                            matte=cached[1]
+                        else:
+                            result=person.segment(picture(mp,small))
+                            matte=result.confidence_masks[0].numpy_view().reshape(512,288).copy()
+                            camera.foreground=(small,matte)
                     camera.floral.probe=i in checkpoints
                     phase=shifted(decision,t) if decision["flowers"].get("continuous") else t
                     frame=camera.floral.paint(frame,phase,camera.eyes,matte)

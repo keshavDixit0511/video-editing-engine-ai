@@ -133,7 +133,7 @@ def kept_samples(plan,data):
         chunk=data[first:round(a*STEP)].copy()
         n=min(120,len(chunk)//2)
         if n:
-            ramp=np.linspace(0,1,n)[:,None]
+            ramp=(.5-.5*np.cos(np.linspace(0,np.pi,n)))[:,None]
             chunk[:n]=chunk[:n]*ramp
             chunk[-n:]=chunk[-n:]*ramp[::-1]
         if len(chunk):
@@ -252,16 +252,38 @@ def visible_events(plan,*,with_source=False):
     pairs=[(dict(e),e) for e in plan.get("events",[]) if not any(a<=e["frame"]<b for a,b in cuts)]
     events=[e for e,_ in pairs]
     # The music bed runs continuously after picture cuts. Keep its cues on that clock.
-    beats=[]
     if plan.get("music_beats"):
-        end=shifted(plan,plan["frames"])
-        beats=[b for b in plan["music_beats"] if b<end]
-    for e in events:
-        if beats and e.get("reason")=="music beat" and not e.get("locked"):
-            beat=min(beats,key=lambda b:abs(b-e["frame"]))
-            tick=original(plan,beat/30)
-            if (tick+e.get("duration",1)<plan["frames"] and
-                all(abs(other["frame"]-tick)>=18 for other in events if other is not e)):
-                e["frame"]=tick
+        retime_beats(plan,events)
     pairs.sort(key=lambda pair:pair[0]["frame"])
     return pairs if with_source else [e for e,_ in pairs]
+
+def retime_beats(plan,events):
+    """Choose a joint ordered beat assignment on the shortened audio clock."""
+    end=shifted(plan,plan["frames"])
+    beats=sorted(set(b for b in plan["music_beats"] if 0<=b<end))
+    # States carry the fewest misses, then the smallest timing changes.
+    states={-100:((0,0),None)}
+    for event in sorted(events,key=lambda e:e["frame"]):
+        t=event["frame"]
+        at=shifted(plan,t)
+        movable=event.get("reason")=="music beat" and not event.get("locked")
+        candidates={at}
+        if movable:
+            candidates.update(b for b in beats if abs(b-at)<=30 and b+event.get("duration",1)<=end)
+        nxt={}
+        for b in sorted(candidates):
+            for prev,(cost,node) in states.items():
+                if b-prev<18 and not (b==at and (node is None or node[1]==node[2])):
+                    continue
+                miss=int(movable and b not in beats)
+                score=(cost[0]+miss,cost[1]+abs(b-at)+min(18,abs(t-b))*1.1)
+                if b not in nxt or score<nxt[b][0]:
+                    nxt[b]=(score,(event,b,at,node))
+        states=nxt
+    _,node=min(states.values(),key=lambda state:state[0])
+    while node:
+        event,b,at,node=node
+        if b!=at:
+            event["frame"]=original(plan,b/FPS)
+        if event.get("reason")=="music beat" and b not in beats:
+            event["reason"]="held after cut (beat conflict)"

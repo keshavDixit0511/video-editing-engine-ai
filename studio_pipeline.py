@@ -232,12 +232,13 @@ def process(args,work,report,refs,cuts,fixes,meter):
         else:
             style=art.standalone("clean" if args.look=="auto" else args.look)
         profiles=[item[0] for item in library] if refs else style.get("measurements",[])
+        allow_flowers=flower_mode!="off" and (not refs or bool(args.ref) or all(p.get("floral") for p in profiles))
         # Music edits need no speech model. Retain sidecar subtitles and vision tracking.
         portrait=flower_mode=="on" or (flower_mode=="auto" and bool(profiles) and all(p.get("floral") for p in profiles))
         speech=portrait and getattr(args,"preserve_speech",False) and not model_free
         transcript=(manual_media.subtitles(take,args.start,ident["duration"]) if model_free or (portrait and not speech)
                     else transcribe(audiofile,work,args.language,args.hint,ident))
-        if not transcript["segments"] and flower_mode=="auto" and any(p.get("floral") for p in profiles):
+        if allow_flowers and not transcript["segments"] and flower_mode=="auto" and any(p.get("floral") for p in profiles):
             transcript=manual_media.subtitles(take,args.start,ident["duration"])
             portrait=True
         if portrait:
@@ -254,7 +255,9 @@ def process(args,work,report,refs,cuts,fixes,meter):
         seconds=sum(b-a for a,b in spans)/tl.FPS
         if refs:
             active=[s for s in observations if any(a<=s["t"]*tl.FPS<b for a,b in spans)]
-            style=reference_library.select(library,words,seconds,active or observations,frame_paths=frame_paths)
+            style=reference_library.select(library,words,seconds,active or observations,frame_paths=frame_paths,allow_flowers=allow_flowers)
+            if not allow_flowers and any(p.get("floral") for p in profiles):
+                style["flower_skip"]="Flowers disabled." if flower_mode=="off" else "Mixed library. Select the flower clip explicitly to include its overlay."
             print("Reference mix:",", ".join(k+" from "+v["reference"] for k,v in style["sources"].items()),flush=True)
         style=decisions.preferences(style,"balanced" if args.pace=="learned" and (args.ref or not refs) else args.pace)
         style["mode"]=getattr(args,"mode","Style only")
@@ -500,6 +503,15 @@ def process(args,work,report,refs,cuts,fixes,meter):
         stats["review_required"]=bool(stats["issues"] or report["review_source_seconds"])
         if stats["review_required"] and not args.preview:
             stats["review_digest"]=reference_library.digest(target)
+        coverage=stats.get("coverage",{})
+        stats["quality_summary"]=dict(
+            frames_verified=stats.get("frames",0),decoded_checkpoints=stats.get("decoded_samples",0),
+            contrast_corrected_frames=coverage.get("Caption contrast",[0])[0],
+            layout_retries=stats.get("layout_retries",0),
+            flower_samples=coverage.get("Bloom samples",[0])[0],
+            visible_samples=coverage.get("Visible blooms",[0])[0],
+            held_cues=sum(e.get("reason")=="held after cut (beat conflict)" for e in plan["events"]),
+            review_count=len(stats["issues"])+len(report["review_source_seconds"]))
         report["checks"]=stats
         sheet=work/"review.jpg"
         outputs.update({".mp4":target,".review.jpg":sheet})
@@ -508,6 +520,7 @@ def process(args,work,report,refs,cuts,fixes,meter):
         print(f"Checked {report['output_seconds']:.2f}s. Review flags: {len(stats['issues'])+len(report['review_source_seconds'])}.",flush=True)
     else:
         report.pop("checks",None)
+    report.pop("archive_status",None)
     report["performance"]=meter.results()
     path=work/"edit.json"
     path.write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding="utf8")

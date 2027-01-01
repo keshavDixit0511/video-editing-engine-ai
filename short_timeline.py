@@ -26,7 +26,7 @@ def audio_edit(path, audio, spans):
     with wave.open(str(path), "wb") as out:
         channels=2 if audio.ndim==3 else 1
         out.setparams((channels,2,RATE,0,"NONE",""))
-        fade = np.linspace(0,1,240)[:,None]
+        fade = (.5-.5*np.cos(np.linspace(0,np.pi,240)))[:,None]
         for a, b in spans:
             piece = audio[a:b].copy().reshape(-1,channels)
             piece[:240] = piece[:240]*fade
@@ -60,7 +60,7 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
     quiet = level < np.clip(np.percentile(level, 15)+7, -48, -33)
     words = [dict(w) for w in speech_words(transcript) if w["start"] < n/FPS]
     manual_text = transcript.get('manual', False)
-    if manual_text and (np.all(quiet) or transcript.get("preserve_timing")):
+    if transcript.get("preserve_timing") or (manual_text and np.all(quiet)):
         quiet[:]=False
     if not manual_text and (not words or np.all(quiet)):
         raise SystemExit("No clear speech detected. Check the audio or try --language en or hi.")
@@ -91,6 +91,13 @@ def plan(audio, transcript, seconds, manual=(), keep_repeats=False):
             floor=max(60,np.percentile(activity,10))
             active=(activity>floor*3)&(level[start:start+len(block)]>-58)
             quiet[start:start+len(block)]&=~active
+    # Preserve quiet breath-length gaps inside speech. Ignore isolated low-level meter flutter.
+    if n>=5 and not manual_text:
+        near_floor=level<np.clip(np.percentile(level,15)+10,-45,-30)
+        isolated=quiet[:-2] & quiet[2:] & near_floor[1:-1]
+        for w in words:
+            isolated[max(0,int(w["start"]*FPS)-1):math.ceil(w["end"]*FPS)]=False
+        quiet[1:-1]|=isolated
     # Do not let edge trimming remove a quiet but confidently timed word.
     if not manual_text:
         for w in words:

@@ -56,6 +56,7 @@ test_release21.py
 test_rc.py
 test_release23.py
 test_release31.py
+test_release32.py
 verify_exports.py
 test_short.py
 test_studio.py

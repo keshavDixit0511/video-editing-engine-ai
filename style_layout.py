@@ -29,7 +29,7 @@ def capture(plan):
         return result
     zoom={at(t):z for t,z in plan.get("zoom_keys",[])}
     layout=dict(version=2,zoom_keys=sorted(zoom.items()),
-                events=cues("events",("kind","duration","strength")),
+                events=cues("events",("kind","duration","strength","curve")),
                 captions=cues("captions",("y",)),
                 callouts=cues("callouts",("category","palette","card","shape","color","slot","entry")),
                 cutaways=cues("cutaways",("placement",)),tracks=[])
@@ -83,7 +83,7 @@ def adapt(plan,layout,graphics=True,explicit=False,mode="preserve"):
         t=tick(row["at"])
         if row["kind"] not in motion.KINDS or any(abs(e["frame"]-t)<18 for e in plan["events"] if not explicit or e.get("reason")!="saved reference"):
             continue
-        plan["events"].append(dict(frame=t,reason="saved reference",**{k:row[k] for k in ("kind","strength","duration") if k in row}))
+        plan["events"].append(dict(frame=t,reason="saved reference",**{k:row[k] for k in ("kind","strength","duration","curve") if k in row}))
     plan["events"].sort(key=lambda e:e["frame"])
     if explicit and mode!="merge":
         for line in plan["captions"]:

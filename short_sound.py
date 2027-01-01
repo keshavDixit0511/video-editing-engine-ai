@@ -207,10 +207,15 @@ def mix(root,work,decision,music,level,clean,sfx):
         energy=np.sqrt(frame_power(voice.reshape(frames,STEP,channels)))
         gain=np.zeros(frames,np.float32)
         last=1.
+        hold=0
         for i in range(frames):
             strength=max(energy[i:i+4])
             if decision.get("audio_polish"):
+                # Keep short gaps between syllables from pumping the bed.
+                hold=6 if strength>.012 else max(0,hold-1)
                 target=float(np.interp(strength,[.003,.012,.08],[1,.44,.26]))
+                if hold:
+                    target=min(target,.44)
             else:
                 target=.34 if strength>.012 else 1
             last += (target-last)*(.64 if target<last else .075)
@@ -251,6 +256,10 @@ def mix(root,work,decision,music,level,clean,sfx):
                     sound=np.convolve(noise,np.ones(width)/width,"same")*np.sin(np.pi*t/length)**3
                 library[key]=sound*(.044/max(.01,np.max(np.abs(sound)))) if sound.size else sound
             sound=library[key]
+            if decision.get("audio_polish"):
+                region=voice[max(0,at-STEP):at+STEP]
+                if region.size and np.mean(region**2)>.0004:
+                    sound=sound*.55
             a=max(0,at-len(sound)//2)
             b=min(a+len(sound),len(voice))
             if b>a:

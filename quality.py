@@ -171,18 +171,20 @@ def verify(target,plan,preview,expected=None):
         issues.append("Speech mix outside the -20 to -12 LUFS review range.")
     if float(levels[-1])>=-.1 or (peaks and float(peaks[-1])>-.5):
         issues.append("Check audio peaks.")
+    signal_events=[]
     for label,t in re.findall(r"(black_start|freeze_start):\s*([\d.]+)",log):
+        signal_events.append(dict(kind=label,seconds=float(t)))
         issues.append(f"{label} at {t}s")
     for line in plan["captions"]:
-        length=line["end"]-line["frame"]
+        length=shifted(plan,line["end"])-shifted(plan,line["frame"])
         if (not .14<=line.get("render_y",line["y"])<=.76 or length<4 or
                 len(line["text"].split())*30>max(length+4,8)*5.5):
-            issues.append(f"Caption position or speed at {line['frame']/30:.2f}s")
+            issues.append(f"Caption position or speed at {shifted(plan,line['frame'])/30:.2f}s")
     for shot in plan["cutaways"]:
         if shot["end"]-shot["frame"]<15:
-            issues.append(f"Very short insert near {shot['frame']/30:.2f}s. Check readability.")
+            issues.append(f"Very short insert near {shifted(plan,shot['frame'])/30:.2f}s. Check readability.")
     issues.extend(timeline_checks(plan))
-    return dict(decoded_samples=len(expected or {}),video=[v["width"],v["height"]],fps=float(rate),duration_difference_ms=round(skew*1000,1),
+    return dict(signal_events=signal_events,decoded_samples=len(expected or {}),video=[v["width"],v["height"]],fps=float(rate),duration_difference_ms=round(skew*1000,1),
                 integrated_lufs=float(loud[-1]) if loud else None,true_peak_dbtp=float(peaks[-1]) if peaks else None,
                 peak_dbfs=float(levels[-1]) if levels else None,issues=issues,full_decode=True)
 
@@ -310,7 +312,9 @@ def coverage_issues(plan,drawn):
         compare("Flowers",0,len(ticks))
         sampled=drawn.get("Bloom samples",[0])[0]
         visible=drawn.get("Visible blooms",[0])[0]
-        if sampled and visible<sampled*.6:
+        if not sampled:
+            issues.append("Flower visibility was not measured. Review the export before archiving.")
+        elif visible<sampled*.6:
             issues.append(f"Flower detail visible at {visible} of {sampled} checks. Review overlay opacity and framing.")
     for e in plan.get("events",[]):
         if e["kind"]=="type-window" and not e.get("covered"):

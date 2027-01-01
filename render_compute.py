@@ -41,6 +41,7 @@ def decoder(cmd):
 class Compute:
     def __init__(self,enabled,canvas):
         self.enabled=set()
+        self.validated=set()
         self.metrics={}
         self.status="disabled"
         if not enabled:
@@ -108,6 +109,15 @@ class Compute:
         if name in self.enabled:
             try:
                 result=fn(cv2.UMat(frame),*args).get()
+                # Test the actual source size and transform as well as the synthetic benchmark.
+                if name not in self.validated:
+                    expected=fn(frame,*args,**kwargs)
+                    if not np.array_equal(result,expected):
+                        self.enabled.discard(name)
+                        self.metrics[name].update(selected=False,source_match=False)
+                        return expected
+                    self.validated.add(name)
+                    self.metrics[name]["source_match"]=True
                 if "dst" in kwargs:
                     np.copyto(kwargs["dst"],result)
                     return kwargs["dst"]

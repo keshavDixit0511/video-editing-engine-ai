@@ -42,6 +42,8 @@ The first signed version is a trust transition. Existing unsigned installations 
 
 ## Publishing updates
 
+Studio 3.2 adds an optional stable-only setting. Existing installations default to main. After testing a stable candidate, publish that exact tested commit on a fast-forward-only stable branch. Clients on stable wait while their installed revision is newer. Keep the branches on one ancestry chain. Do not point stable at an untested preview.
+
 1. Test changes with `.venv\Scripts\python.exe -m unittest discover` and `.venv\Scripts\python.exe studio.py --check`. For new or removed application files, update [studio-files.txt](../studio-files.txt). Keep paths relative, one per line with forward slashes. The installer and updater both restrict accepted paths. Existing clients must understand new path types before they can download those files.
 2. Push the tested changes to `main`. Before signing is enabled, normal editor updates need no installer rebuild, release, GitHub Action or client credentials. For signed releases, follow the signing steps above. Keep the repository public and preserve branch history. If you need to undo a push, use a new revert commit.
 3. On a test installation, choose **Updates → Check now**. Save any work, restart Studio and confirm the short commit ID under **Updates**. A push outside the application list only advances the recorded revision.

@@ -6,7 +6,20 @@ Turn a talking-head recording into a vertical short with your own voice, timed c
 
 [One-click setup](#install-on-windows) · [Automatic updates](#automatic-updates) · [Edit your first reel](#edit-your-first-reel) · [Auto Mix](#automatic-reference-mix) · [Troubleshooting](#troubleshooting) · [Manual install](#manual-install) · [Command line](#other-engine-commands)
 
-## Reels Studio 3.1 Preview
+## Reels Studio 3.2 Preview
+
+This build runs on the existing 3.1 dependencies. There are no new models or paid services. The optional Edge TTS voiceover command still requires a connection. The editing pipeline can use your original audio offline.
+
+### What's changed
+
+- **Why these references?** shows candidate fit, transition sources and frame-change evidence. The scores are relative measurements, not probabilities of a successful edit. Two files with the same name have separate labels. Caption quality takes priority over variety.
+- **Flowers** stays off when browsing a mixed library automatically. Select a flower clip under **Refs** to include that effect with other clips. Turning Flowers on explicitly still forces Style only.
+- Double-click a transition to try **light-leak**, **film-grain** or **focus-pull**. The last effect softens the edges around the upper center. Reference-driven motion can use measured acceleration, braking and directional movement.
+- Captions try to avoid hands, retain a steady safe position and darken busy or bright backgrounds. **Auto polish** holds music ducking through short pauses and reduces transition sounds during speech.
+- The export report includes `checks.quality_summary` with decoded sample counts, caption contrast corrections, beat conflicts, flower visibility and review counts. Review flags require a manual check before a finished reel enters Auto Mix.
+- For a saved `--plan`, rebuild to change trims, source selections, music mix settings, cleanup or pace. Studio rejects unsupported changes before export. Output width, frame rate and preview options remain available.
+
+### Choose an editing mode
 
 Choose **Take**, check the mode shown beneath the file selectors, then click **Build plan**.
 
@@ -102,11 +115,13 @@ Studio installs to `%LOCALAPPDATA%\ReelsStudio` for your Windows account. Paste 
 
 ## Automatic updates
 
-**Studio 3.1 Preview** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
+**Studio 3.2 Preview** reuses the tools and models installed with 1.5.0. It retains multitrack editing, native 4K graphics, presets and render recovery. If Studio has an **Updates** button, follow the steps below to upgrade without rerunning Setup.
 
 **Already using the first Windows installer?** If there is no **Updates** button next to Reels Studio, finish your export, close Studio and run the [new Windows setup](https://github.com/keshavDixit0511/video-editing-engine-ai/raw/refs/heads/main/installer/ReelsStudioSetup.exe) **once**. It adds the updater to your existing installation and reuses its tools, models and projects. Keep using the same desktop shortcut. New installations include the updater.
 
-1. Open **Reels Studio**. It checks this repository's `main` branch in the background at startup and every four hours while open. If GitHub is unavailable you can keep editing.
+By default, existing updater installations follow `main`, including previews. On 3.2 and later, **Updates > Stable releases only** selects the `stable` branch. This setting waits for a forward release if that branch is unavailable or older. Finish or cancel pending updates before switching. Switching channels does not downgrade your install.
+
+1. Open **Reels Studio**. It checks the selected branch in the background at startup and every four hours while open. If GitHub is unavailable you can keep editing.
 2. When **Update ready** appears, save your work. Close and reopen Studio when convenient, or click **Update ready → Restart & update**. Studio waits for you to restart. It won't interrupt a running export.
 3. Open **Updates** to see the installed commit, select **Check now**, open the update **Log**, or turn automatic downloads off. Turning them off cancels a pending update. You can still check manually.
 4. If an installed change causes problems, save your plan and use **Updates → Restore previous**. This restarts Studio and pauses automatic updates. Turn the checkbox back on when you're ready.

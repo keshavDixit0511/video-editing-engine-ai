@@ -22,8 +22,8 @@ def arguments(commands):
     p.add_argument("--platform",choices=["auto","reels","shorts","tiktok"],help="caption safe area")
     p.add_argument("--fps",choices=["source", *map(str,RATES)],help="export frame rate (default 30)")
     p.add_argument("--width",type=int,choices=SIZES,help="portrait export width, default 1080")
-    p.add_argument("--start",type=float,default=0,help="source offset in seconds")
-    p.add_argument("--seconds",type=float,default=60,help="maximum edited duration, 1 to 180")
+    p.add_argument("--start",type=float,help="source offset in seconds")
+    p.add_argument("--seconds",type=float,help="maximum edited duration, 1 to 180")
     p.add_argument("--language",help="Whisper language, e.g. en or hi")
     p.add_argument("--fix", action="append",default=[],metavar="OLD=NEW",help="correct a caption word everywhere")
     p.add_argument("--keep-retakes",action="store_true",help="flag repeated phrases without removing them")
@@ -42,11 +42,11 @@ def arguments(commands):
     p.add_argument("--best",action="store_true",help="start on a highly ranked hook for a long take")
     p.add_argument("--tight",action="store_true",help="remove confident isolated hesitations")
     p.add_argument("--model-free",action="store_true",help="skip speech and vision models, use a matching .srt if present")
-    p.add_argument("--hint",default="",help="names or terms to help speech recognition")
-    p.add_argument("--pace",choices=["quiet","balanced","energetic","learned"],default="balanced")
-    p.add_argument("--music",default="auto",help="auto, off, or one music file")
-    p.add_argument("--music-db",type=int,choices=range(-42,-16),metavar="DB",default=-25)
-    p.add_argument("--broll",type=Path,default=ROOT/"B-roll")
+    p.add_argument("--hint",help="names or terms to help speech recognition")
+    p.add_argument("--pace",choices=["quiet","balanced","energetic","learned"])
+    p.add_argument("--music",help="auto, off, or one music file")
+    p.add_argument("--music-db",type=int,choices=range(-42,-16),metavar="DB")
+    p.add_argument("--broll",type=Path)
     p.add_argument("--no-broll",action="store_true")
     p.add_argument("--no-grade",action="store_true")
     p.add_argument("--no-clean",action="store_true")
@@ -67,6 +67,17 @@ def videos(folder):
 
 def edit(args, work):
     from projects import resolve,materialize
+    defaults=dict(start=0,seconds=60,hint="",pace="balanced",music="auto",music_db=-25,broll=ROOT/"B-roll")
+    if args.plan:
+        unsupported=[k for k in defaults if getattr(args,k) is not None and k!="music"]
+        unsupported.extend(k for k in ("language","fix","keep_retakes","remove","no_titles","best","tight",
+                           "no_grade","no_clean","sfx","polish") if getattr(args,k))
+        if unsupported:
+            flags=", ".join("--"+k.replace("_","-") for k in unsupported)
+            raise SystemExit(f"Build a new plan without --plan to change {flags}.")
+    for k,value in defaults.items():
+        if getattr(args,k) is None:
+            setattr(args,k,value)
     report = resolve(json.loads(args.plan.read_text(encoding="utf8")),args.plan) if args.plan else None
     if report is not None:
         try:
@@ -75,10 +86,13 @@ def edit(args, work):
             raise SystemExit(str(error)) from error
         recipe = report["recipe"]
         controls=recipe.get("controls",{})
-        if (args.ref or args.style or (args.preserve_speech and not controls.get("preserve-speech")) or (args.flowers and args.flowers!=controls.get("flowers","auto"))
+        if ((args.take and args.take.resolve()!=Path(recipe["take"]).resolve())
+            or (args.music is not None and args.music!="auto" and args.music!=(recipe.get("music") or "off"))
+            or (args.no_broll and not controls.get("no-broll"))
+            or args.ref or args.style or (args.preserve_speech and not controls.get("preserve-speech")) or (args.flowers and args.flowers!=controls.get("flowers","auto"))
             or (args.look and args.look!=controls.get("look","auto")) or args.preset!="auto"
             or (args.blueprint and not controls.get("blueprint"))):
-            raise SystemExit("Style or references changed. Build a new plan without --plan.")
+            raise SystemExit("Source, music or style changed. Build a new plan without --plan.")
         args.take=Path(recipe["take"])
         args.start=recipe["start"]
         args.seconds=recipe["seconds"]
